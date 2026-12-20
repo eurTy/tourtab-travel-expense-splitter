@@ -11,3 +11,16 @@ output/
 .env
 .env.*
 
+# Local recovery, signing material and generated files
+RECOVERY-KEYS.txt
+*-private.zip
+*.keystore
+*.jks
+*.pyc
+__pycache__/
+Thumbs.db
+.DS_Store
+*.tmp
+*.swp
+/downloads/*-unsigned.apk
+/design/mockups/

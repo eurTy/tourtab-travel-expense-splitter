@@ -1,6 +1,10 @@
-# TourTab · 随行旅账｜Android 项目交接与需求沿革
+# TourTab · 随行旅账与多人分摊 · 项目交接
 
-**归档日期 2026-12-20　·　仓库 eurTy/ride-ledger　·　功能基线 v0.2.20 / e73fca3**
+[项目首页](../README.md) · [换机接续](RESUME.md)
+
+> 2026-12-20 整理。下文按需求发生时的版本记录，保留当时的本机路径和发布状态。当前分支已收录后续工程和实验资料，实际入口见换机接续。
+
+**归档日期 2026-12-20　·　仓库 eurTy/tourtab-travel-expense-splitter　·　功能基线 v0.2.20 / e73fca3**
 
 长途旅行里，队友轮流付款、携带的现金不同，还会换币和临时断网。账本要随时回答三个问题。每个人手里还剩多少现金，谁替谁垫了多少钱，哪几笔还只保存在某台手机上。先保证能离线记下、重逢后能自动对上，再谈界面和报表。
 
@@ -183,19 +187,19 @@ Get-Content .\gradle\wrapper\gradle-wrapper.properties
 
 **两处需要接手时处理的分歧。**
 
-1. **Wrapper 升级尚未进入该基线。** 11-24 要求从 8.13 升到 8.14.4、验证 APK 并提交 [PR #1](https://github.com/eurTy/ride-ledger/pull/1)。历史操作记录显示调试构建和签名核验通过。分支提交 `537ae4d` 包含 Wrapper JAR、Windows 启动脚本、发行包版本与摘要的改动。它从 `f6c809a` 分叉，未出现在 `e73fca3` 的祖先链，主线配置实读仍是 8.13。2026 年 12 月 20 日在 GitHub 复核时 PR 仍处于打开状态。合并前需复查分支差异，再用现版 Android 配置、Windows 与后来增加的 Unix 启动脚本重新验证。不要把 AGP 8.13.2 和 Gradle 8.13 混为一个版本。
+1. **Wrapper 升级尚未进入该基线。** 11-24 要求从 8.13 升到 8.14.4、验证 APK 并提交 [PR #1](https://github.com/eurTy/tourtab-travel-expense-splitter/pull/1)。历史操作记录显示调试构建和签名核验通过。分支提交 `537ae4d` 包含 Wrapper JAR、Windows 启动脚本、发行包版本与摘要的改动。它从 `f6c809a` 分叉，未出现在 `e73fca3` 的祖先链，主线配置实读仍是 8.13。2026 年 12 月 20 日在 GitHub 复核时 PR 仍处于打开状态。合并前需复查分支差异，再用现版 Android 配置、Windows 与后来增加的 Unix 启动脚本重新验证。不要把 AGP 8.13.2 和 Gradle 8.13 混为一个版本。
 2. **两条构建路径的版本来源不同。** [AndroidManifest.xml](../app/src/main/AndroidManifest.xml) 仍声明 `0.2.19 / 37`，[app/build.gradle.kts](../app/build.gradle.kts) 与已打包 APK 为 `0.2.20 / 38`。[build-debug.ps1](../build-debug.ps1) 调用 [android-link-resources.ps1](../scripts/android-link-resources.ps1) 时直接传入源清单。使用这套脚本有打出旧版本标识的风险。下次统一版本来源后，分别对两条输出执行 `aapt2 dump badging`，把包名、版本名和版本代码加入自动比对。
 
 ### 6.2 已归档文件的实物核对
 
-2026-12-20 使用本机 Build Tools 36.1.0 的 `aapt2` 和 `apksigner` 读回仓库下载目录。三个可安装 APK 的包名都是 `com.rideledger`，文件摘要均与各自的 `.apk.sha256` 一致。另核对了 [v0.2.20 发布页](https://github.com/eurTy/ride-ledger/releases/tag/v0.2.20) 的 `0.2.20.apk` 元数据，GitHub 给出的完整 SHA-256 与仓库文件一致。下表为**文件**和**证书**两种不同指纹的前缀。
+2026-12-20 使用本机 Build Tools 36.1.0 的 `aapt2` 和 `apksigner` 读回仓库下载目录。三个可安装 APK 的包名都是 `com.rideledger`，文件摘要均与各自的 `.apk.sha256` 一致。另核对了 [v0.2.20 发布页](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.2.20) 的 `0.2.20.apk` 元数据，GitHub 给出的完整 SHA-256 与仓库文件一致。下表为**文件**和**证书**两种不同指纹的前缀。
 
 | 文件 | 版本代码 | 文件 SHA-256 前缀 | 证书 SHA-256 前缀 | 签名检查 |
 | --- | ---: | --- | --- | --- |
 | `downloads/0.2.18.apk` | 36 | `88f391948c42` | `d436c22e2346` | v2、v3 通过 |
 | `downloads/0.2.19.apk` | 37 | `d194da0a73b8` | `d436c22e2346` | v2、v3 通过 |
 | `downloads/0.2.20.apk` | 38 | `0168e46f0e02` | `742774f76958` | v2 通过，未采用 v3 |
-| `downloads/ride-ledger-unsigned.apk` | 38 | `375ebc02c336` | 无安装签名 | 与 `downloads/SHA256SUMS.txt` 一致，仅用于检查 |
+| [历史未签名检查包](https://github.com/eurTy/tourtab-travel-expense-splitter/blob/8d5951057f0c7919360c0534e8a8f59c44e743df/downloads/ride-ledger-unsigned.apk) | 38 | `375ebc02c336` | 无安装签名 | 归档摘要匹配，主线已移除此构建副本，可按需重新构建 |
 
 ```powershell
 $tools = Join-Path $env:ANDROID_SDK_ROOT 'build-tools\36.1.0'

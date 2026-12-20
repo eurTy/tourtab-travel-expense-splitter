@@ -1,10 +1,19 @@
-# TourTab · 随行旅账（Ride Ledger）
+# TourTab · 随行旅账与多人分摊
 
-<img src="preview/ride-ledger-icon.svg" width="84" alt="TourTab 双 T 图标">
+<img src="preview/ride-ledger-icon.svg" width="84" alt="TourTab 图标">
 
-为户外骑行与多人旅行设计的 **Android 离线多币种账本**。不依赖云端服务器，每趟旅行独立记录支出、多人多币种实付、现金管理、换汇与小票照片；队友在附近时通过同一 Wi-Fi、手机热点或蓝牙自动增量同步，行程结束后一键生成统计报告与结算方案。
+在 Android 上离线记录旅行花费，分摊多币种账目、核对现金并与附近队友同步。
 
-[Releases 下载](https://github.com/eurTy/ride-ledger/releases) · [0.2.20 双主题截图](docs/android-0.2.20/README.md) · [版本记录](CHANGELOG.md) · [设计规范](DESIGN.md) · [连接与回归测试](tests/README.md)
+[换机接续](process/RESUME.md) · [项目交接](process/PROJECT_HANDOVER.md) · [加密原件](https://github.com/eurTy/tourtab-travel-expense-splitter/tree/migration/encrypted-20261220)
+
+| 2026-12-20 交接 | 内容 |
+| --- | --- |
+| 当前版本 | 0.2.20，版本号 38。与 0.2.19 调试签名不同，覆盖安装前请导出旅行。 |
+| 工程入口 | [设计规范](DESIGN.md) · [连接与同步](docs/android-peer-sync.md) · [版本历史](CHANGELOG.md) |
+| 实验与验证 | [汇率与分摊复验](experiments/ledger-audit/README.md) · [设备回归](tests/README.md) |
+| 下一步 | 先核对安装来源与备份，再回归大字号键盘、双机断线补传和混币报告。 |
+
+[Releases 下载](https://github.com/eurTy/tourtab-travel-expense-splitter/releases) · [0.2.20 双主题截图](docs/android-0.2.20/README.md) · [版本记录](CHANGELOG.md) · [设计规范](DESIGN.md) · [连接与回归测试](tests/README.md)
 
 ---
 

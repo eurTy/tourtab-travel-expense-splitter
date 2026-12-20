@@ -1,4 +1,6 @@
-# TourTab · 随行旅账 · 换机接续
+# TourTab · 随行旅账与多人分摊 · 换机接续
+
+[项目首页](../README.md) · [项目交接](PROJECT_HANDOVER.md) · [加密原件恢复](https://github.com/eurTy/tourtab-travel-expense-splitter/tree/migration/encrypted-20261220)
 
 从 `main` 的 0.2.20（版本号 38）继续。合并实验前的应用代码与 `v0.2.20` 相同。旧的 0.2.14、0.2.17 与 0.2.19 目录留作核算和签名对照。先读[交接记录](PROJECT_HANDOVER.md)，查看当时为何调整汇率方向、同步规则和金额键盘。
 
@@ -7,8 +9,8 @@
 准备 JDK 17、Android SDK Platform 36.1 和 Build Tools 36.1.0，将 `JAVA_HOME` 和 `ANDROID_HOME` 分别指向 JDK、SDK。Android Studio 打开仓库根目录，使用 Gradle Wrapper 8.13。第一次运行需联网获取依赖。在 PowerShell 中执行以下命令。
 
 ```powershell
-git clone --single-branch --branch main https://github.com/eurTy/ride-ledger.git
-Set-Location ride-ledger
+git clone --single-branch --branch main https://github.com/eurTy/tourtab-travel-expense-splitter.git
+Set-Location tourtab-travel-expense-splitter
 .\gradlew.bat --no-daemon :app:assembleDebug :app:assembleRelease
 Get-FileHash downloads/0.2.20.apk -Algorithm SHA256
 Get-Content downloads/0.2.20.apk.sha256
@@ -47,3 +49,7 @@ python -B experiments/ledger-audit/run.py --suite random
 ## 验证范围
 
 本次 0.2.20 通过 33 本混币账本的 149,074 项断言，另有 101 本随机账本的独立复核。旧版 0.2.17 的 7 项定向失败、83 次舍入偏差和 166 次投影偏差均能复现。结果保留在[实验目录](../experiments/ledger-audit/)。未重新验证手机射频、后台保活或现有用户数据迁移。
+
+## 原件恢复
+
+使用新目录单独克隆加密分支。按该分支的 `README.md` 和线下保存的恢复工具操作。解压目标应在 Git 仓库外，密钥单独保管。日常构建不需要恢复全部原件。

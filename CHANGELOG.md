@@ -12,7 +12,7 @@
 
 ## 0.2.19 · Android
 
-**0.2.19 已更新键盘补丁。** 已安装早期 0.2.19 的用户可重新下载 [0.2.19.apk](https://github.com/eurTy/ride-ledger/releases/download/v0.2.19/0.2.19.apk) 覆盖安装，无需卸载。版本号、包名和签名保持不变。
+**0.2.19 已更新键盘补丁。** 已安装早期 0.2.19 的用户可重新下载 [0.2.19.apk](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/download/v0.2.19/0.2.19.apk) 覆盖安装，无需卸载。版本号、包名和签名保持不变。
 
 - **实时计算**　输入 `36 + 71`，金额栏直接显示 `107`，点「保存」即可记下结果。支持连续加减和小数，移除了等号键。换汇等表单的每个金额框分别保留自己的算式。
 - **逐位回删**　退格可依次删除数字、小数点和加减号，继续回删前面的数字。长按退格可清空金额和算式。修复了数字及币种键盘上退格键、收起键图标不显示的问题。
@@ -28,7 +28,7 @@
 
 记账、现金管理、复盘、报告及组队页面统一了浅色液态玻璃与深色磨砂样式。分摊和结算规则、离线存储、备份格式和小队同步协议保持不变。
 
-[查看开屏、双主题界面和验证结果](https://github.com/eurTy/ride-ledger/blob/v0.2.19/docs/android-0.2.19/README.md)
+[查看开屏、双主题界面和验证结果](https://github.com/eurTy/tourtab-travel-expense-splitter/blob/v0.2.19/docs/android-0.2.19/README.md)
 
 ## 0.2.18 · Android
 
@@ -170,53 +170,53 @@
 
 以下按版本从新到旧排列。链接指向当时的 Release，安装包以该页附件为准。旧版本的同步能力和兼容性按当时的实现记录。
 
-### [v0.2.0-test.10](https://github.com/eurTy/ride-ledger/releases/tag/v0.2.0-test.10) · 2026-11-08
+### [v0.2.0-test.10](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.2.0-test.10) · 2026-11-08
 
 - 小队创建时选择 1–5 人，加入者扫码、从相册读码或用备用令牌，再填写自己的名字。组织者和加入者在页面内查看登记状态。
 - 回到附近组队和补传。同一 Wi-Fi 或热点优先，失败时尝试蓝牙，任意成员都可以开热点。引入统一的同步调度、退避重试和低频后台检查。
 - 快速记账集中在首屏。提供可安装的调试 APK，小队功能面向 Android 10 及以上。
 
-### [v0.2.0-test.8](https://github.com/eurTy/ride-ledger/releases/tag/v0.2.0-test.8) · 2026-11-05
+### [v0.2.0-test.8](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.2.0-test.8) · 2026-11-05
 
 - 首次登记改为二维码优先，可用相机或相册，保留文字邀请码。按创建时的名单分配名额，每个名字绑定一台设备。
 - 首次登记可走附近连接，或使用双方可访问的 HTTPS 中转。登记完成后身份保存在本机，日常账目仍在附近重连时自动补传。
 - 提供可安装的调试 APK。Android 10 模拟器通过 54 项检查，异地登记与附近重连仍待实体双机验证。
 
-### [v0.2.0-test.2](https://github.com/eurTy/ride-ledger/releases/tag/v0.2.0-test.2) · 2026-11-05
+### [v0.2.0-test.2](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.2.0-test.2) · 2026-11-05
 
 - 延续 2–5 人固定席位、首次绑定设备、附近加密补传和成员间转发。旧双人旅行在该版仍可使用。
 - 补充安卓同步文档、界面示例和 Android 16 模拟器 50 项检查结果。Release 同时提供可安装的调试 APK 和供检查的未签名 APK。
 
-### [v0.2.0-test.1](https://github.com/eurTy/ride-ledger/releases/tag/v0.2.0-test.1) · 2026-11-05
+### [v0.2.0-test.1](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.2.0-test.1) · 2026-11-05
 
 - 首次提供 2–5 人安卓小队同步。成员凭邀请码登记一台设备，之后可通过 Wi-Fi、热点或 BLE L2CAP 交换并转发缺失账目，建队设备可以离线。
 - Android 10 和 Android 16 模拟器各通过 50 项检查，并验证模拟器关闭 Wi-Fi 后的双向蓝牙传账。该 Release 只提供未签名检查包，无法直接安装。
 
-### [v0.1.5-debug](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.5-debug) · 2026-11-05
+### [v0.1.5-debug](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.5-debug) · 2026-11-05
 
 - 增加两台安卓的热点 TCP 和经典蓝牙直连。热点优先，连接失败时尝试已选定的蓝牙同伴，热点恢复后优先切回。
 - 增量补传、分批保存确认和按记录 ID 去重覆盖中断、重试与重复到达。提供可安装调试 APK、未签名检查包和模拟器测试报告。
 
-### [v0.1.4](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.4) · 2026-11-04
+### [v0.1.4](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.4) · 2026-11-04
 
 - 安卓调试版支持从邀请码读取 HTTPS 同步地址，断线后保留本地账目，恢复连接时再交换。保留同一热点发现及手动地址直连。
 - 提供可安装的安卓调试 APK。发布记录包含安卓模拟器公网 HTTPS 验证，实体手机接入与热点发现仍待实测。
 
-### [v0.1.3-debug](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.3-debug) · 2026-11-04
+### [v0.1.3-debug](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.3-debug) · 2026-11-04
 
 - 加强邀请码字段校验，隔离损坏的同步快照。弱网同步失败时保留已经导入的记录及数量。
 - 提供可安装的调试 APK。安卓模拟器通过 23 项检查，覆盖 TCP 分段、加密记录互通和损坏数据处理。
 
-### [v0.1.2-debug](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.2-debug) · 2026-11-04
+### [v0.1.2-debug](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.2-debug) · 2026-11-04
 
 - 完善货币历史和换汇字段记忆，增加已保存货币代码的删除操作。复盘按共同支出、原始资金和换汇筛选。
 - 旅行删除改为先选择再确认，继续支持同行身份选择。提供可安装的调试 APK。
 
-### [v0.1.1-unsigned](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.1-unsigned) · 2026-11-03
+### [v0.1.1-unsigned](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.1-unsigned) · 2026-11-03
 
 - 发布完全未签名的 APK 和 SHA-256 校验值，供下载检查。该 APK 无法直接安装。
 
-### [v0.1.0-test](https://github.com/eurTy/ride-ledger/releases/tag/v0.1.0-test) · 2026-11-03
+### [v0.1.0-test](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/tag/v0.1.0-test) · 2026-11-03
 
 - 安卓双人旅行账本初稿。支持离线快速记账、共同及个人支出、原始资金、补充现金、还款、换汇和分币种结算。
 - 支持邀请码、同一热点或局域网下的加密交换，以及配置 HTTPS 中转。提供可安装的调试 APK，热点自动发现当时尚待实体双机验证。

@@ -1,6 +1,6 @@
 # TourTab · Android 0.2.19
 
-[下载 0.2.19.apk](https://github.com/eurTy/ride-ledger/releases/download/v0.2.19/0.2.19.apk) · [安装包校验值](../../downloads/0.2.19.apk.sha256) · [双 T 矢量图标](../../preview/ride-ledger-icon.svg)
+[下载 0.2.19.apk](https://github.com/eurTy/tourtab-travel-expense-splitter/releases/download/v0.2.19/0.2.19.apk) · [安装包校验值](../../downloads/0.2.19.apk.sha256) · [双 T 矢量图标](../../preview/ride-ledger-icon.svg)
 
 以下画面来自 Android 模拟器，使用示例旅行。点图可查看原始尺寸。
 
