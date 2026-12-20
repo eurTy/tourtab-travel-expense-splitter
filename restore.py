@@ -23,7 +23,8 @@ def main():
             if f.is_file():gpg=str(f);break
     if not gpg:sys.exit('Install GnuPG 2.2+ first and put gpg on PATH.')
     keys={k:v for k,v in (line.split() for line in args.keys.read_text('utf-8-sig').splitlines() if line.strip() and not line.startswith('#'))}
-    if repo not in keys:sys.exit('Missing key for '+repo)
+    key_id=info.get('key_id',repo)
+    if key_id not in keys:sys.exit('Missing key for '+repo)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
         path=Path(temp)
@@ -40,7 +41,7 @@ def main():
         if allbytes.hexdigest()!=info['encrypted_sha256']:sys.exit('Encrypted archive does not match.')
         (path/'pgp').mkdir()
         cmd=[gpg,'--no-options','--homedir','pgp','--batch','--no-tty','--pinentry-mode','loopback','--passphrase-fd','0','--no-symkey-cache','--output','restored.zip','--decrypt','input.gpg']
-        subprocess.run(cmd,cwd=temp,input=(keys[repo]+'\n').encode('ascii'),check=True)
+        subprocess.run(cmd,cwd=temp,input=(keys[key_id]+'\n').encode('ascii'),check=True)
         zpath=path/'restored.zip'
         with zpath.open('rb') as f:
             if digest(f)!=info['plain_sha256']:sys.exit('Incorrect ZIP hash')

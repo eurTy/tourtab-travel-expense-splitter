@@ -1,5 +1,5 @@
 {
-  "repo": "eurTy/ride-ledger",
+  "repo": "eurTy/tourtab-travel-expense-splitter",
   "archive": "source.zip",
   "format": "OpenPGP (GnuPG AES256)",
   "plain_sha256": "8e7ae62adc16fa4d93316e5366f47418eb3090383353c61993941149334d71a1",
@@ -21,5 +21,6 @@
       "bytes": 16820181,
       "sha256": "8b755b4ad2540b31135b098802e763b49c9e7f73d2dfbb2f0bcda55e2391263d"
     }
-  ]
+  ],
+  "key_id": "ride-ledger"
 }
