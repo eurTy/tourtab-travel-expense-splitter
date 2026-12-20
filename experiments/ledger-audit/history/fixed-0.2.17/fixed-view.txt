@@ -1,0 +1,3 @@
+local-fix input=123 USD cents, expected=103 EUR cents, shown=103
+local-fix input=-123 USD cents, expected=-103 EUR cents, shown=-103
+local-fix view column checks=1000 differences=0

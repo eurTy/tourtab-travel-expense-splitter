@@ -1,0 +1,83 @@
+{
+  "cases": 6000,
+  "mismatch": 83,
+  "bounds": "each source debt 1 to 500 minor units",
+  "casesByRate": [
+    {
+      "rate": "1 EUR = 1.2 USD",
+      "pass": 417,
+      "mismatch": 83,
+      "first": {
+        "actual": "0.02",
+        "expected": "0.03",
+        "expense": "0.06 USD"
+      }
+    },
+    {
+      "rate": "1 EUR = 1.15 USD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 EUR = 1.25 USD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 EUR = 1.125 USD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 EUR = 0.8 USD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 EUR = 1.5 USD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 USD = 140 JPY",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 USD = 150 JPY",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 USD = 143.5 JPY",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 USD = 0.31 KWD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 USD = 0.3 KWD",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    },
+    {
+      "rate": "1 KWD = 3.96 EUR",
+      "pass": 500,
+      "mismatch": 0,
+      "first": {}
+    }
+  ]
+}

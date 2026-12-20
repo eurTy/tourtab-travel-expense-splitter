@@ -1,0 +1,3 @@
+tag-0.2.17 input=123 USD cents, expected=103 EUR cents, shown=102
+tag-0.2.17 input=-123 USD cents, expected=-103 EUR cents, shown=-102
+tag-0.2.17 view column checks=1000 differences=166

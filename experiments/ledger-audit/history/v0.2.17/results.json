@@ -1,0 +1,263 @@
+{
+  "failures": [
+    {
+      "actual": "2 笔",
+      "expected": "1 笔",
+      "check": "shared report expense count"
+    },
+    {
+      "actual": false,
+      "expected": true,
+      "check": "shared text log summary count"
+    },
+    {
+      "actual": "2 笔",
+      "expected": "1 笔",
+      "check": "personal report expense count"
+    },
+    {
+      "actual": false,
+      "expected": true,
+      "check": "personal text log summary count"
+    },
+    {
+      "actual": "[B>A 1.02 EUR]",
+      "expected": "[B>A 1.03 EUR]",
+      "check": "FX half-cent at 1 EUR = 1.2 USD"
+    },
+    {
+      "actual": "{CNY=8000}",
+      "expected": "{USD=8000}",
+      "check": "edit both payment rows to USD"
+    },
+    {
+      "actual": "{CNY=80}",
+      "expected": "{JPY=80}",
+      "check": "edit both payment rows to JPY"
+    }
+  ],
+  "examples": {
+    "shared": {
+      "entry": {
+        "mode": "shared",
+        "shares": {
+          "USD": {
+            "m1": 1000,
+            "m2": 1000
+          },
+          "CNY": {
+            "m1": 3000,
+            "m2": 3000
+          }
+        },
+        "note": "QA-217",
+        "amount": 6000,
+        "payments": {
+          "m1": {
+            "amount": 6000,
+            "currency": "CNY"
+          },
+          "m2": {
+            "amount": 2000,
+            "currency": "USD"
+          }
+        },
+        "currency": "CNY"
+      },
+      "report_count": "2 笔",
+      "csv": "2023-11-15 06:13:23,共同支出,未分类,CNY+USD,60.00 CNY + 20.00 USD,A、B,,,,,QA-217,,,60.00 CNY,30.00 CNY + 10.00 USD,20.00 USD,30.00 CNY + 10.00 USD",
+      "settlement_USD": [
+        "A>B 5.00 USD"
+      ]
+    },
+    "halfCent": {
+      "input": "2.46 USD paid by A, 2 members equal, 1 EUR=1.2 USD",
+      "exact": "1.03",
+      "observed": [
+        "B>A 1.02 EUR"
+      ]
+    },
+    "editToJPY": {
+      "requested_member_currency": "JPY",
+      "saved_payload": {
+        "mode": "shared",
+        "shares": {
+          "m1": 40,
+          "m2": 40
+        },
+        "note": "QA-217",
+        "amount": 80,
+        "payments": {
+          "m1": 60,
+          "m2": 20
+        },
+        "currency": "CNY"
+      },
+      "original": {
+        "mode": "shared",
+        "shares": {
+          "JPY": {
+            "m1": 10,
+            "m2": 10
+          },
+          "CNY": {
+            "m1": 3000,
+            "m2": 3000
+          }
+        },
+        "note": "QA-217",
+        "amount": 6000,
+        "payments": {
+          "m1": {
+            "amount": 6000,
+            "currency": "CNY"
+          },
+          "m2": {
+            "amount": 20,
+            "currency": "JPY"
+          }
+        },
+        "currency": "CNY"
+      },
+      "requested_total": 80,
+      "top_currency_field_unchanged": "CNY",
+      "current_review_totals": {
+        "CNY": 80
+      }
+    },
+    "editToUSD": {
+      "requested_member_currency": "USD",
+      "saved_payload": {
+        "mode": "shared",
+        "shares": {
+          "m1": 4000,
+          "m2": 4000
+        },
+        "note": "QA-217",
+        "amount": 8000,
+        "payments": {
+          "m1": 6000,
+          "m2": 2000
+        },
+        "currency": "CNY"
+      },
+      "original": {
+        "mode": "shared",
+        "shares": {
+          "USD": {
+            "m1": 1000,
+            "m2": 1000
+          },
+          "CNY": {
+            "m1": 3000,
+            "m2": 3000
+          }
+        },
+        "note": "QA-217",
+        "amount": 6000,
+        "payments": {
+          "m1": {
+            "amount": 6000,
+            "currency": "CNY"
+          },
+          "m2": {
+            "amount": 2000,
+            "currency": "USD"
+          }
+        },
+        "currency": "CNY"
+      },
+      "requested_total": 80,
+      "top_currency_field_unchanged": "CNY",
+      "current_review_totals": {
+        "CNY": 8000
+      }
+    },
+    "personal": {
+      "entry": {
+        "mode": "personal",
+        "shares": {
+          "USD": {
+            "m2": 2000
+          },
+          "CNY": {
+            "m1": 6000
+          }
+        },
+        "note": "QA-217",
+        "amount": 6000,
+        "payments": {
+          "m1": {
+            "amount": 6000,
+            "currency": "CNY"
+          },
+          "m2": {
+            "amount": 2000,
+            "currency": "USD"
+          }
+        },
+        "currency": "CNY"
+      },
+      "report_count": "2 笔",
+      "csv": "2023-11-15 06:13:26,各自承担,未分类,CNY+USD,60.00 CNY + 20.00 USD,A、B,,,,,QA-217,,,60.00 CNY,60.00 CNY,20.00 USD,20.00 USD",
+      "settlement_USD": []
+    }
+  },
+  "release": "0.2.17",
+  "tag": "v0.2.17",
+  "passed": [
+    "shared visible records",
+    "shared original spending totals",
+    "shared cash A m1",
+    "shared cash B m2",
+    "shared cash review",
+    "shared individual cash review A",
+    "shared individual cash review B",
+    "shared debt in original currencies",
+    "shared 1 USD=6 CNY",
+    "shared report base records",
+    "shared text log details count",
+    "shared report CNY",
+    "shared report USD",
+    "shared paid A",
+    "shared owed A",
+    "shared paid B",
+    "shared owed B",
+    "shared CSV original row count",
+    "shared CSV currencies",
+    "shared CSV amount",
+    "shared CSV paid-A",
+    "shared CSV paid-B",
+    "shared CSV owed-A",
+    "shared CSV owed-B",
+    "personal visible records",
+    "personal original spending totals",
+    "personal cash A m1",
+    "personal cash B m2",
+    "personal cash review",
+    "personal individual cash review A",
+    "personal individual cash review B",
+    "personal debt in original currencies",
+    "personal 1 USD=6 CNY",
+    "personal report base records",
+    "personal text log details count",
+    "personal report CNY",
+    "personal report USD",
+    "personal paid A",
+    "personal owed A",
+    "personal paid B",
+    "personal owed B",
+    "personal CSV original row count",
+    "personal CSV currencies",
+    "personal CSV amount",
+    "personal CSV paid-A",
+    "personal CSV paid-B",
+    "personal CSV owed-A",
+    "personal CSV owed-B",
+    "mixed custom guard",
+    "same currency custom still accepted",
+    "same currency custom 30\/29 shares",
+    "edit USD passes production validation",
+    "edit JPY passes production validation"
+  ]
+}

@@ -1,0 +1,2 @@
+PASS full LedgerReportChecks including mixed payment counts and exact report columns
+PASS report column comparisons=7200; Long.MAX_VALUE two-member settlements=300
