@@ -1,0 +1,25 @@
+{
+  "repo": "eurTy/ride-ledger",
+  "archive": "source.zip",
+  "format": "OpenPGP (GnuPG AES256)",
+  "plain_sha256": "8e7ae62adc16fa4d93316e5366f47418eb3090383353c61993941149334d71a1",
+  "encrypted_sha256": "10bfc056d0cf2a39456c73161c20cdb97477499e23c4cc59b4db67d0c7e1d6bf",
+  "count": 1927,
+  "parts": [
+    {
+      "name": "payload.gpg.001",
+      "bytes": 67108864,
+      "sha256": "cb1d2255b7a6febdc1ce0ec7b9f1bd9e486db3b1bbbb8ae8e6cd9f1883198bd0"
+    },
+    {
+      "name": "payload.gpg.002",
+      "bytes": 67108864,
+      "sha256": "0190d98d703c0b1ae075c63142c17c14be122d55a34ddd3ea9602ca6501904f4"
+    },
+    {
+      "name": "payload.gpg.003",
+      "bytes": 16820181,
+      "sha256": "8b755b4ad2540b31135b098802e763b49c9e7f73d2dfbb2f0bcda55e2391263d"
+    }
+  ]
+}
