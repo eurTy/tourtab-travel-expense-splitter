@@ -4,7 +4,7 @@
 
 在 Android 上离线记录旅行花费，分摊多币种账目、核对现金并与附近队友同步。
 
-[换机接续](process/RESUME.md) · [项目交接](process/PROJECT_HANDOVER.md) · [加密原件](https://github.com/eurTy/tourtab-travel-expense-splitter/tree/migration/encrypted-20261220)
+[换机接续](process/RESUME.md) · [项目交接](process/PROJECT_HANDOVER.md) · [文档撰写与命名规则](CONTRIBUTING.md) · [加密原件](https://github.com/eurTy/tourtab-travel-expense-splitter/tree/migration/encrypted-20261220)
 
 | 2026-12-20 交接 | 内容 |
 | --- | --- |
