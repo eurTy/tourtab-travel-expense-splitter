@@ -46,7 +46,7 @@ final class LedgerRules {
                 case TripRates.KIND:
                     return TripRates.decode(event.id, d) != null;
                 case "member_policy":
-                    return validMemberPolicy(trip, d);
+                    return validMemberPolicy(trip, d, event.at);
                 case "edit":
                     String kind = d.getString("kind");
                     String target = d.getString("target");
@@ -58,7 +58,7 @@ final class LedgerRules {
         } catch (Exception ignored) { return false; }
     }
 
-    private static boolean validMemberPolicy(Trip trip, JSONObject data) throws JSONException {
+    private static boolean validMemberPolicy(Trip trip, JSONObject data, long at) throws JSONException {
         if (trip.team == null) return false;
         String target = data.getString("target");
         if (trip.indexOf(target) < 0) return false;
@@ -67,6 +67,17 @@ final class LedgerRules {
         if (exactLong(data, "effectiveAt") < 0) return false;
         if (data.has("firstId") && (!"from_time".equals(mode) || !PeerIdentity.valid(data.getString("firstId"))))
             return false;
+        if (data.has("pauses")) {
+            org.json.JSONArray boundaries = data.getJSONArray("pauses");
+            long previous = -1;
+            for (int i = 0; i < boundaries.length(); i++) {
+                Object value = boundaries.get(i);
+                if (!(value instanceof Integer || value instanceof Long)) return false;
+                long edge = ((Number) value).longValue();
+                if (edge <= previous || edge > at) return false;
+                previous = edge;
+            }
+        }
         if (data.has("excluded")) {
             org.json.JSONArray excluded = data.getJSONArray("excluded");
             for (int i = 0; i < excluded.length(); i++) {
@@ -93,7 +104,10 @@ final class LedgerRules {
         long amount = data.getLong("amount");
         ExpensePayments payments = ExpensePayments.read(data);
         JSONObject shares = data.getJSONObject("shares");
-        if (!validAmount(trip, data, "amount") || !currency(data.getString("currency"))) return false;
+        String code = data.getString("currency");
+        if (!validAmount(trip, data, "amount") || !currency(code)) return false;
+        // JSON key order can change in transit. Match the header to its currency, never to the first payer.
+        if (payments.totalsByCurrency().getOrDefault(code, 0L) != amount) return false;
         String mode = data.optString("mode");
         boolean personal = "personal".equals(mode);
         if (payments.isMultiCurrency()) {
@@ -128,7 +142,7 @@ final class LedgerRules {
             }
             return true;
         }
-        if (payments.total != amount || shares.length() == 0 || shares.length() > trip.people()) return false;
+        if (shares.length() == 0 || shares.length() > trip.people()) return false;
         if (personal && shares.length() != payments.amounts().size()) return false;
         for (String member : payments.amounts().keySet())
             if (trip.indexOf(member) < 0) return false;

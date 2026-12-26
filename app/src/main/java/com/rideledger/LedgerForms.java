@@ -279,7 +279,7 @@ final class LedgerForms {
             option.setSingleLine(false);
             option.setEllipsize(null);
             option.setPadding(dp(6), dp(6), dp(6), dp(6));
-            option.setBackground(style.ripple(null, LedgerStyle.PILL_RADIUS));
+            option.setBackground(null);
             option.setTextColor(new android.content.res.ColorStateList(
                     new int[][]{{android.R.attr.state_selected}, {}}, new int[]{style.primary, style.muted}));
             LinearLayout.LayoutParams width = new LinearLayout.LayoutParams(0, -2, 1);

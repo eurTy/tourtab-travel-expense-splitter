@@ -145,8 +145,8 @@ final class SyncEngine {
     }
 
     void rosterChanged() {
-        pendingDirty = true;
-        schedule();
+        // A newer allocation must reach the other peers even when no ledger row changed.
+        request();
     }
 
     void lost(String key) {

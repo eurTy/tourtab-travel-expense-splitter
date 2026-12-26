@@ -34,7 +34,11 @@ import android.widget.ListPopupWindow;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -419,6 +423,9 @@ final class LedgerStyle {
     }
 
     static void hapticTick(View view) {
+        // A drag already ticked as it crossed into the destination.
+        if (view != null && view.getParent() instanceof SelectionTrack
+                && ((SelectionTrack) view.getParent()).isCommittingDrag()) return;
         if (view != null) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
     }
 
@@ -482,54 +489,52 @@ final class LedgerStyle {
         return row;
     }
 
-    void spendingTotals(LinearLayout parent, String[] amounts) {
-        spendingTotals(parent, amounts, "");
-    }
+    /** Show a single equivalent only when every expense currency has a quote. */
+    void spendingSummary(LinearLayout parent, Map<String, BigInteger> originals, String base,
+                         CurrencyConversion conversion) {
+        if (originals.isEmpty()) return;
+        boolean single = originals.size() == 1;
+        Map<String, BigInteger> equivalents = conversion == null ? originals : conversion.convertColumn(originals);
+        boolean converted = !(single && originals.containsKey(base))
+                && equivalents.size() == 1 && equivalents.containsKey(base);
+        if (converted || single) {
+            String code = converted ? base : originals.keySet().iterator().next();
+            BigInteger value = converted ? equivalents.get(code) : originals.get(code);
+            TextView hero = totalAmount(value, code, true);
+            if (converted) {
+                SpannableStringBuilder label = new SpannableStringBuilder("折合\u00a0");
+                label.setSpan(new RelativeSizeSpan(.50f), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                label.setSpan(new android.text.style.ForegroundColorSpan(muted), 0, label.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                hero.setText(label.append(hero.getText()));
+            }
+            hero.setPadding(0, dp(4), 0, 0);
+            parent.addView(hero, new LinearLayout.LayoutParams(-1, -2));
+            if (!converted) return;
+        }
 
-    void spendingTotals(LinearLayout parent, String[] amounts, String preferredCurrency) {
-        if (amounts.length == 0) return;
-        String[] ordered = reorderPreferred(amounts, preferredCurrency);
-        TextView hero = totalAmount(ordered[0], true);
-        LinearLayout.LayoutParams heroParams = new LinearLayout.LayoutParams(-1, -2);
-        heroParams.topMargin = dp(4);
-        if (ordered.length > 1) heroParams.bottomMargin = dp(8);
-        parent.addView(hero, heroParams);
-        if (ordered.length == 1) return;
-
-        divider(parent);
-        LinearLayout extra = ordered.length > 5 ? new LinearLayout(context) : null;
+        // If quotes are missing, every original currency gets equal prominence.
+        List<String> codes = new ArrayList<>(new TreeMap<>(originals).keySet());
+        if (codes.remove("CNY")) codes.add(0, "CNY");
+        LinearLayout extra = codes.size() > 4 ? new LinearLayout(context) : null;
         if (extra != null) {
             extra.setOrientation(LinearLayout.VERTICAL);
             extra.setVisibility(View.GONE);
         }
-        int colGap = dp(20);
-        int rowGap = dp(4);
-        for (int i = 1; i < ordered.length; i += 2) {
-            LinearLayout pair = new LinearLayout(context);
-            pair.setOrientation(LinearLayout.HORIZONTAL);
-            pair.setBaselineAligned(false);
-            View first = secondaryTotalTile(ordered[i]);
-            LinearLayout.LayoutParams firstParams = new LinearLayout.LayoutParams(0, -1, 1);
-            firstParams.setMarginEnd(colGap / 2);
-            pair.addView(first, firstParams);
-
-            View second = i + 1 < ordered.length ? secondaryTotalTile(ordered[i + 1]) : new View(context);
-            LinearLayout.LayoutParams secondParams = new LinearLayout.LayoutParams(0, -1, 1);
-            secondParams.setMarginStart(colGap / 2);
-            pair.addView(second, secondParams);
-
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-            rowParams.topMargin = i == 1 ? dp(8) : rowGap;
-            if (i >= 5 && extra != null) {
-                rowParams.topMargin = rowGap;
-                extra.addView(pair, rowParams);
-            } else {
-                parent.addView(pair, rowParams);
+        for (int i = 0; i < codes.size(); i += 2) {
+            String firstCode = codes.get(i);
+            View row = totalAmount(originals.get(firstCode), firstCode, false);
+            if (i + 1 < codes.size()) {
+                String secondCode = codes.get(i + 1);
+                row = fittingRow(row, totalAmount(originals.get(secondCode), secondCode, false), Gravity.START);
             }
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            if (i == 0) rowParams.topMargin = dp(4);
+            (i >= 4 && extra != null ? extra : parent).addView(row, rowParams);
         }
         if (extra != null) {
             parent.addView(extra, new LinearLayout.LayoutParams(-1, -2));
-            int hiddenCount = ordered.length - 5;
+            int hiddenCount = codes.size() - 4;
             String collapsedLabel = "展开其余 " + hiddenCount + " 种货币 ▾";
             String expandedLabel = "收起其余货币 ▴";
             TextView toggle = text(collapsedLabel, 12, muted);
@@ -554,59 +559,10 @@ final class LedgerStyle {
         }
     }
 
-    private static String[] reorderPreferred(String[] amounts, String preferredCurrency) {
-        if (preferredCurrency == null || preferredCurrency.isEmpty() || amounts.length <= 1) return amounts;
-        String suffix = " " + preferredCurrency;
-        int match = -1;
-        for (int i = 0; i < amounts.length; i++) {
-            if (amounts[i].endsWith(suffix)) {
-                match = i;
-                break;
-            }
-        }
-        if (match <= 0) return amounts;
-        String[] reordered = new String[amounts.length];
-        reordered[0] = amounts[match];
-        int out = 1;
-        for (int i = 0; i < amounts.length; i++) {
-            if (i != match) reordered[out++] = amounts[i];
-        }
-        return reordered;
-    }
-
-    private LinearLayout secondaryTotalTile(String raw) {
-        String grouped = raw.replaceAll("(?<=\\d)(?=(?:\\d{3})+(?:\\.| ))", ",");
-        int split = grouped.lastIndexOf(' ');
-        String number = split > 0 ? grouped.substring(0, split) : grouped;
-        String code = split > 0 ? grouped.substring(split + 1) : "";
-        LinearLayout tile = new LinearLayout(context);
-        tile.setOrientation(LinearLayout.HORIZONTAL);
-        tile.setGravity(Gravity.CENTER_VERTICAL);
-        tile.setBaselineAligned(false);
-        tile.setPadding(0, dp(3), 0, dp(3));
-        TextView codeView = text(code, 12, muted);
-        codeView.setTypeface(MEDIUM);
-        codeView.setIncludeFontPadding(false);
-        codeView.setSingleLine(true);
-        tile.addView(codeView, new LinearLayout.LayoutParams(-2, -2));
-        TextView valueView = text(styledDecimal(number, .88f), 14, title);
-        valueView.setTypeface(MEDIUM);
-        valueView.setFontFeatureSettings("tnum");
-        valueView.setGravity(Gravity.END);
-        valueView.setSingleLine(true);
-        valueView.setIncludeFontPadding(false);
-        valueView.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
-        LinearLayout.LayoutParams valParams = new LinearLayout.LayoutParams(0, -2, 1);
-        valParams.setMarginStart(dp(6));
-        tile.addView(valueView, valParams);
-        return tile;
-    }
-
-    private TextView totalAmount(String amount, boolean first) {
-        // Group only the integer digits already present; never parse or round the source amount.
-        amount = amount.replaceAll("(?<=\\d)(?=(?:\\d{3})+(?:\\.| ))", ",");
-        TextView value = text(styledMoney(amount.replace(' ', '\u00a0'), first ? .86f : .9f, first ? .56f : .76f),
-                first ? 28 : 17, title);
+    private TextView totalAmount(BigInteger minor, String code, boolean first) {
+        String amount = Money.format(minor, code).replaceAll("(?<=\\d)(?=(?:\\d{3})+(?:\\.| ))", ",");
+        TextView value = text(styledMoney(amount.replace(' ', '\u00a0'), first ? .86f : .9f, first ? .56f : .80f),
+                first ? 28 : BODY, title);
         value.setFontFeatureSettings("tnum");
         value.setTypeface(first ? Typeface.DEFAULT_BOLD : MEDIUM);
         value.setIncludeFontPadding(false);

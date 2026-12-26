@@ -20,6 +20,8 @@ final class SeatShrinkChecks {
             reindex(store);
             rejectLoss(store);
             solo(store);
+            pauseAndRestore(store);
+            lateHistoryAndClockSkew(store);
         } finally {
             store.close();
             KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
@@ -27,6 +29,91 @@ final class SeatShrinkChecks {
             keys.deleteEntry("ride-ledger-team-" + PeerIdentity.deviceId(context));
             context.cleanup();
         }
+    }
+
+    private static void lateHistoryAndClockSkew(LedgerStore store) throws Exception {
+        LedgerStore.Trip trip = store.createOpenTeam("Clock", "Anna", 2);
+        String id = trip.id;
+        long tomorrow = System.currentTimeMillis() + 86_400_000L;
+        LedgerStore.Event fastPeer = new LedgerStore.Event(java.util.UUID.randomUUID().toString(), id,
+                "expense", tomorrow, shared(trip, "m1", 800));
+        store.mergeStrict(id, new JSONArray().put(fastPeer.json()));
+        store.setMemberPaused(trip, "m2", null, true);
+        LedgerTotals.MemberPolicy away = store.memberPolicy(trip, "m2");
+        LedgerStore.Event personal = store.add(id, "expense", json("{'currency':'CNY','amount':301,"
+                + "'mode':'personal','payer':'m1','shares':{'m1':301}}"));
+        require(away.lastPauseAt() < tomorrow && personal.at < tomorrow && away.pausedAt(personal.at),
+                "a future remote expense moved a local departure or expense");
+        store.saveMemberPolicy(trip, null, rule("m1", "").put("mode", "after_join")
+                .put("effectiveAt", personal.at + 1));
+        store.edit(find(store.summary(id), personal.id), shared(trip, "m1", 301));
+        LedgerStore.Summary edited = store.summary(id);
+        require(LedgerTotals.share(trip, edited, find(edited, personal.id), 1, "CNY") == 0,
+                "an edit without participants was assigned to an absent member");
+        store.setMemberPaused(trip, "m2", away, false);
+        LedgerStore.Event next = store.add(id, "expense", shared(trip, "m1", 200));
+        LedgerStore.Summary resumed = store.summary(id);
+        require(!store.memberPolicy(trip, "m2").paused() && next.at < tomorrow
+                && LedgerTotals.share(trip, resumed, find(resumed, personal.id), 1, "CNY") == 0
+                && LedgerTotals.share(trip, resumed, find(resumed, next.id), 1, "CNY") == 100,
+                "a zero-participant edit prevented rejoining or backfilled the absence");
+    }
+
+    private static void pauseAndRestore(LedgerStore store) throws Exception {
+        LedgerStore.Trip trip = store.createTeam("Absences", Arrays.asList("Anna", "Ben", "Chen"));
+        String id = trip.id;
+        try {
+            store.setMemberPaused(trip, "m1", null, true);
+            throw new AssertionError("an unregistered slot was treated as an active device");
+        } catch (IllegalArgumentException expected) {
+            require(store.events(id).isEmpty(), "rejected departure wrote a policy");
+        }
+        LedgerStore.Event skipped = new LedgerStore.Event(java.util.UUID.randomUUID().toString(), id,
+                "expense", 100, shared(trip, "m1", 101));
+        store.mergeStrict(id, new JSONArray().put(skipped.json()));
+        LedgerStore.Event before = store.add(id, "expense", shared(trip, "m1", 103));
+        JSONObject join = rule("m3", skipped.id).put("mode", "from_time")
+                .put("effectiveAt", skipped.at).put("firstId", skipped.id);
+        store.saveMemberPolicy(trip, null, join);
+        LedgerTotals.MemberPolicy initial = store.memberPolicy(trip, "m3");
+        store.setMemberPaused(trip, "m3", initial, true);
+        LedgerStore.Event away = store.add(id, "expense", shared(trip, "m1", 105));
+        try {
+            store.setMemberPaused(trip, "m3", initial, false);
+            throw new AssertionError("stale return accepted");
+        } catch (IllegalStateException expected) {
+            require(store.memberPolicy(trip, "m3").paused(), "stale return cleared pause");
+        }
+        store.setMemberPaused(trip, "m3", store.memberPolicy(trip, "m3"), false);
+        LedgerStore.Event back = store.add(id, "expense", shared(trip, "m1", 107));
+        store.saveMemberPolicy(trip, store.memberPolicy(trip, "m3"), join);
+        store.setMemberPaused(trip, "m3", store.memberPolicy(trip, "m3"), true);
+        LedgerStore.Event awayAgain = store.add(id, "expense", shared(trip, "m1", 109));
+        LedgerStore.Trip smaller = store.removeEmptySeat(trip, 1);
+        LedgerStore.Summary s = store.summary(id);
+        LedgerTotals.MemberPolicy rule = s.memberPolicies.get("m2");
+        require(s.memberPolicies.size() == 1 && rule.paused() && rule.pauseCount() == 2
+                && rule.firstId.equals(skipped.id) && rule.excluded.contains(skipped.id)
+                && LedgerTotals.share(smaller, s, find(s, before.id), 1, "CNY") == 51
+                && LedgerTotals.share(smaller, s, find(s, away.id), 1, "CNY") == 0
+                && LedgerTotals.share(smaller, s, find(s, back.id), 1, "CNY") == 53
+                && LedgerTotals.share(smaller, s, find(s, awayAgain.id), 1, "CNY") == 0,
+                "shrink or repeated departure changed seat, start, exceptions or split");
+        require(store.mergeStrict(id, store.eventsJson(id)) == 0, "pause failed strict replay");
+
+        LedgerStore.Trip asChen = new LedgerStore.Trip(id, smaller.name, "", "", smaller.secret, "m2", smaller.team);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LedgerBackup.write(out, new LedgerStore.Snapshot(asChen, store.events(id)));
+        LedgerStore.Trip restored = store.importBackup(LedgerBackup.read(new ByteArrayInputStream(out.toByteArray())));
+        LedgerTotals.MemberPolicy owner = store.memberPolicy(restored, "m1");
+        require(owner.paused() && owner.pauses.equals(rule.pauses) && !owner.firstId.equals(skipped.id)
+                && owner.excluded.contains(owner.firstId)
+                && store.summary(restored.id).teamNet.get("m1").get("CNY") == -104,
+                "restoring as the absent member moved charges or lost absence history");
+        store.setMemberPaused(restored, "m1", owner, false);
+        require(!store.memberPolicy(restored, "m1").paused()
+                && store.summary(restored.id).teamNet.get("m1").get("CNY") == -104,
+                "restored organizer could not return without repaying old expenses");
     }
 
     private static void reindex(LedgerStore store) throws Exception {

@@ -130,7 +130,7 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     LedgerStore(Context context) {
-        super(context, "ride_ledger.db", null, 9);
+        super(context, "ride_ledger.db", null, 10);
         this.context = context;
     }
 
@@ -142,6 +142,7 @@ final class LedgerStore extends SQLiteOpenHelper {
         createEventIndexes(db);
         createJournalMetadata(db);
         createSeats(db);
+        TeamAllocation.createTables(db);
         LedgerReceipts.createTables(db);
     }
 
@@ -208,6 +209,7 @@ final class LedgerStore extends SQLiteOpenHelper {
             createJournalMetadata(db);
         }
         if (oldVersion < 9) LedgerReceipts.createTables(db);
+        if (oldVersion < 10) TeamAllocation.createTables(db);
     }
 
     private void createEvents(SQLiteDatabase db) {
@@ -288,6 +290,55 @@ final class LedgerStore extends SQLiteOpenHelper {
     synchronized int teamSeatCount(String tripId) {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM team_seats WHERE trip_id=?", new String[]{tripId})) {
             return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    synchronized boolean seatReleased(Trip trip) {
+        return trip != null && trip.team != null &&
+                TeamAllocation.released(getReadableDatabase(), trip.id, PeerIdentity.deviceId(context));
+    }
+
+    synchronized String reservedSeatName(Trip trip, int slot) {
+        if (trip == null || trip.team == null || !trip.team.openSeats || slot <= 0 || slot >= trip.people()) return "";
+        String name = TeamAllocation.reservations(getReadableDatabase(), trip.id, trip.people())[slot];
+        return name == null ? "" : name;
+    }
+
+    synchronized JSONObject allocation(Trip trip) throws JSONException {
+        return TeamAllocation.read(getReadableDatabase(), trip.id);
+    }
+
+    /** Apply only issuer-signed changes. An older/offline peer can never undo a release. */
+    synchronized boolean acceptAllocation(Trip trip, JSONObject snapshot) throws Exception {
+        if (snapshot == null || trip.team.issuer.equals(PeerIdentity.deviceId(context))) return false;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            JSONObject saved = allocation(trip);
+            if (saved != null && snapshot.getLong("revision") <= saved.getLong("revision")) return false;
+            TeamAllocation.verify(trip.team, snapshot);
+            Trip current = getTrip(trip.id);
+            if (current == null || current.team == null || !current.team.fingerprint.equals(trip.team.fingerprint))
+                throw new IllegalStateException("小队已从本机移除");
+            JSONArray grants = teamSeats(trip.id);
+            for (int i = 0; i < grants.length(); i++) {
+                JSONObject grant = grants.getJSONObject(i);
+                if (!TeamAllocation.permits(snapshot, grant)) TeamAllocation.retire(db, trip.id, grant);
+            }
+            TeamAllocation.write(db, trip.id, snapshot);
+            db.setTransactionSuccessful();
+            return true;
+        } finally { db.endTransaction(); }
+    }
+
+    // Check the two active bindings again while a long-running exchange is in flight.
+    synchronized void requireTeamSession(Trip trip, String peer) throws TeamProtocol.Admission {
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM team_seats s JOIN trips t ON t.id=s.trip_id " +
+                        "WHERE s.trip_id=? AND s.device_id IN (?,?)",
+                new String[]{trip.id, PeerIdentity.deviceId(context), peer})) {
+            if (!rows.moveToFirst() || rows.getInt(0) != 2)
+                throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
         }
     }
 
@@ -411,6 +462,7 @@ final class LedgerStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            requireTeamSession(trip, peer);
             requireEpoch(db, trip.id, localEpoch);
             if (!journalCursor(db, trip.id, peer, remoteEpoch).matches(expected))
                 throw new IllegalStateException("同伴同步位点已更新，请重连");
@@ -504,10 +556,26 @@ final class LedgerStore extends SQLiteOpenHelper {
     synchronized JSONObject enroll(Trip trip, Team.Identity issuer, String device, String key, String member, String requestedName) throws Exception {
         if (!trip.team.issuer.equals(issuer.deviceId) || !trip.team.issuerKey.equals(issuer.key))
             throw new IllegalStateException("首次登记需与建队设备连通");
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (TeamAllocation.released(db, trip.id, device))
+                throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
+            JSONObject existing = seat(trip.id, device);
+            JSONObject grant = issueSeat(trip, issuer, device, key, member, requestedName, existing);
+            JSONObject previous = allocation(trip);
+            if (existing == null && previous != null)
+                TeamAllocation.write(db, trip.id, TeamAllocation.sign(trip.team, issuer, previous, teamSeats(trip.id)));
+            db.setTransactionSuccessful();
+            return grant;
+        } finally { db.endTransaction(); }
+    }
+
+    private JSONObject issueSeat(Trip trip, Team.Identity issuer, String device, String key, String member,
+                                 String requestedName, JSONObject existing) throws Exception {
         Trip current = getTrip(trip.id);
         if (current == null || current.team == null || !trip.team.fingerprint.equals(current.team.fingerprint))
             throw new IllegalStateException("小队已从本机移除");
-        JSONObject existing = seat(trip.id, device);
         if (trip.team.openSeats) return enrollOpen(trip, issuer, device, key, requestedName, existing);
         if (existing != null) {
             trip.team.verifyGrant(existing, device, key, member);
@@ -541,13 +609,20 @@ final class LedgerStore extends SQLiteOpenHelper {
                 throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.NAME_IN_USE);
             occupied[seat.getInt("seat")] = true;
         }
-        for (int slot = 1; slot < occupied.length; slot++) {
-            if (occupied[slot]) continue;
-            JSONObject grant = trip.team.grant(issuer, device, key, trip.member(slot), slot, name);
-            saveSeat(getWritableDatabase(), trip, grant);
-            return grant;
+        String[] reserved = TeamAllocation.reservations(getReadableDatabase(), trip.id, occupied.length);
+        int slot = -1;
+        for (int i = 1; i < occupied.length; i++) {
+            if (occupied[i]) continue;
+            if (name.equalsIgnoreCase(reserved[i])) {
+                slot = i;
+                break;
+            }
+            if (reserved[i] == null && slot < 0) slot = i;
         }
-        throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.TEAM_FULL);
+        if (slot < 0) throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.ORIGINAL_NAME_REQUIRED);
+        JSONObject grant = trip.team.grant(issuer, device, key, trip.member(slot), slot, name);
+        saveSeat(getWritableDatabase(), trip, grant);
+        return grant;
     }
 
     synchronized void acceptSeat(Trip trip, JSONObject grant, String device, String key, String member) throws Exception {
@@ -555,6 +630,9 @@ final class LedgerStore extends SQLiteOpenHelper {
         if (current == null || current.team == null || !trip.team.fingerprint.equals(current.team.fingerprint))
             throw new IllegalStateException("小队已从本机移除");
         trip.team.verifyGrant(grant, device, key, member);
+        if (!TeamAllocation.permits(allocation(trip), grant) ||
+                TeamAllocation.released(getReadableDatabase(), trip.id, device))
+            throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
         boolean local = device.equals(PeerIdentity.deviceId(context));
         boolean assigning = local && current.team.openSeats && current.localPerson.isEmpty();
         if (assigning && !current.joinName.equals(grant.getString("name")))
@@ -567,6 +645,9 @@ final class LedgerStore extends SQLiteOpenHelper {
             if (existing.getInt("seat") != grant.getInt("seat")) throw new IllegalArgumentException("设备席位冲突");
             return;
         }
+        // Only an explicit first-time enrollment can allocate a seat on the organizer.
+        if (trip.team.issuer.equals(PeerIdentity.deviceId(context)))
+            throw new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
         SQLiteDatabase db = getWritableDatabase();
         if (!assigning) {
             saveSeat(db, trip, grant);
@@ -583,13 +664,16 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     synchronized boolean acceptRoster(Trip trip, JSONArray roster) throws Exception {
-        if (!trip.team.openSeats || roster == null) return false;
+        if (roster == null || trip.team.issuer.equals(PeerIdentity.deviceId(context))) return false;
         if (roster.length() > trip.people()) throw new IllegalArgumentException("小队人数超出预期");
+        JSONObject snapshot = allocation(trip);
+        if (!trip.team.openSeats && snapshot == null) return false;
         boolean changed = false;
         for (int i = 0; i < roster.length(); i++) {
             JSONObject grant = roster.getJSONObject(i);
             String device = grant.getString("device");
             if (device.equals(PeerIdentity.deviceId(context))) continue;
+            if (!TeamAllocation.permits(snapshot, grant)) continue;
             boolean known = seat(trip.id, device) != null;
             acceptSeat(trip, grant, device, grant.getString("key"), grant.getString("member"));
             changed |= !known;
@@ -619,6 +703,7 @@ final class LedgerStore extends SQLiteOpenHelper {
 
     synchronized Trip joinTrip(String invite, String localPerson) throws JSONException {
         Trip candidate = previewInvite(invite);
+        if (seatReleased(candidate)) throw new IllegalArgumentException(TeamProtocol.Admission.Reason.RELEASED.message);
         if (candidate.team != null && candidate.team.openSeats) return joinOpenTeam(candidate, localPerson);
         if (candidate.indexOf(localPerson) < 0)
             throw new IllegalArgumentException("请选择这台设备的使用者");
@@ -765,24 +850,30 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     synchronized boolean releaseSeat(Trip trip, int seatIndex) {
-        if (trip == null || trip.team == null || seatIndex <= 0 ||
+        if (trip == null || trip.team == null || seatIndex <= 0 || seatIndex >= trip.people() ||
                 !trip.team.issuer.equals(PeerIdentity.deviceId(context))) {
             return false;
         }
         SQLiteDatabase db = getWritableDatabase();
-        String releasedDevice = null;
-        try (Cursor c = db.rawQuery("SELECT device_id FROM team_seats WHERE trip_id=? AND seat=?",
-                new String[]{trip.id, Integer.toString(seatIndex)})) {
-            if (c.moveToFirst()) releasedDevice = c.getString(0);
-        }
-        if (releasedDevice == null) return false;
         db.beginTransaction();
         try {
-            int deleted = db.delete("team_seats", "trip_id=? AND seat=?",
-                    new String[]{trip.id, Integer.toString(seatIndex)});
-            db.delete("journal_cursors", "trip_id=? AND peer=?", new String[]{trip.id, releasedDevice});
+            Trip current = getTrip(trip.id);
+            if (current == null || current.team == null || !teamReady(current) ||
+                    !current.team.fingerprint.equals(trip.team.fingerprint)) return false;
+            JSONObject grant;
+            try (Cursor row = db.rawQuery("SELECT grant_json FROM team_seats WHERE trip_id=? AND seat=?",
+                    new String[]{trip.id, Integer.toString(seatIndex)})) {
+                if (!row.moveToFirst()) return false;
+                grant = new JSONObject(row.getString(0));
+            }
+            TeamAllocation.retire(db, trip.id, grant);
+            TeamAllocation.write(db, trip.id, TeamAllocation.sign(trip.team, Team.Identity.load(context),
+                    allocation(trip), teamSeats(trip.id)));
             db.setTransactionSuccessful();
-            return deleted > 0;
+            return true;
+        } catch (Exception error) {
+            SyncLog.write(context, SyncLog.Event.SEAT_RELEASE, error);
+            return false;
         } finally { db.endTransaction(); }
     }
 
@@ -865,6 +956,11 @@ final class LedgerStore extends SQLiteOpenHelper {
             tripValues.put("local_person", localMember);
             db.update("trips", tripValues, "id=?", new String[]{trip.id});
             db.delete("team_seats", "trip_id=?", new String[]{trip.id});
+            // Shrinking creates a different team fingerprint and invalidates all old grants.
+            db.delete("team_allocations", "trip_id=?", new String[]{trip.id});
+            // Keep old installations retired and move reservations along with their ledger members.
+            db.execSQL("UPDATE team_releases SET seat=CASE WHEN seat=? THEN -1 ELSE seat-1 END " +
+                    "WHERE trip_id=? AND seat>=?", new Object[]{seatIndex, trip.id, seatIndex});
             saveSeat(db, updatedTrip, newGrant);
             db.delete("journal_cursors", "trip_id=?", new String[]{trip.id});
             db.delete("journal_epochs", "trip_id=?", new String[]{trip.id});
@@ -1276,7 +1372,32 @@ final class LedgerStore extends SQLiteOpenHelper {
         return storedPolicies(trip.id).containsKey(trip.member(0));
     }
 
+    synchronized LedgerTotals.MemberPolicy memberPolicy(Trip trip, String member) throws JSONException {
+        return storedPolicies(trip.id).get(member);
+    }
+
+    synchronized void setMemberPaused(Trip trip, String member, LedgerTotals.MemberPolicy expected,
+                                      boolean paused) throws JSONException {
+        if (trip.team == null || trip.people() < 2 || trip.indexOf(member) < 0)
+            throw new IllegalArgumentException("请选择小队成员");
+        if (!trip.team.issuer.equals(PeerIdentity.deviceId(context)))
+            throw new IllegalArgumentException("仅建队设备可调整成员参与状态");
+        JSONObject payload = new JSONObject().put("target", member).put("memberName", trip.nameOf(member))
+                .put("mode", expected == null ? "all_history" : expected.mode)
+                .put("effectiveAt", expected == null ? 0L : expected.effectiveAt);
+        if (expected != null) {
+            if (!expected.firstId.isEmpty()) payload.put("firstId", expected.firstId);
+            payload.put("excluded", new JSONArray(new java.util.TreeSet<>(expected.excluded)));
+        }
+        saveMemberPolicy(trip, expected, payload, paused);
+    }
+
     synchronized void saveMemberPolicy(Trip trip, LedgerTotals.MemberPolicy expected, JSONObject payload)
+            throws JSONException {
+        saveMemberPolicy(trip, expected, payload, null);
+    }
+
+    private void saveMemberPolicy(Trip trip, LedgerTotals.MemberPolicy expected, JSONObject payload, Boolean paused)
             throws JSONException {
         Trip current = getTrip(trip.id);
         if (current == null || current.team == null || !current.team.fingerprint.equals(trip.team.fingerprint)
@@ -1288,9 +1409,37 @@ final class LedgerStore extends SQLiteOpenHelper {
             throw new IllegalStateException("分摊规则已更新，请重新打开后核对");
         long at = System.currentTimeMillis();
         if (old != null) at = Math.max(at, Math.addExact(old.at, 1L));
-        Event event = new Event(UUID.randomUUID().toString(), trip.id, "member_policy", at, payload);
+        List<Long> pauses = old == null ? new ArrayList<>() : new ArrayList<>(old.pauses);
+        if (paused != null) {
+            if (paused == (old != null && old.paused())) return;
+            if (paused) {
+                boolean remaining = false;
+                for (String member : current.seatNames.keySet()) {
+                    LedgerTotals.MemberPolicy rule = policies.get(member);
+                    if (!member.equals(target) && (rule == null || !rule.paused())) {
+                        remaining = true;
+                        break;
+                    }
+                }
+                if (!remaining) throw new IllegalArgumentException("请至少保留一名已登记的成员参与共同分摊");
+            }
+            // The revision order can follow a prior copy written by a fast clock. The
+            // participation interval itself starts on this device's current timeline.
+            long edge = localLedgerTime(true);
+            at = Math.max(at, edge);
+            while (!pauses.isEmpty() && pauses.get(pauses.size() - 1) >= edge) pauses.remove(pauses.size() - 1);
+            if ((pauses.size() % 2 == 1) != paused) pauses.add(edge);
+        }
+        // Each policy is a complete snapshot. Editing the join point or clearing individual
+        // exceptions is independent of leaving and returning, including after backup restore.
+        JSONObject saved = new JSONObject(payload.toString());
+        if (!pauses.isEmpty() || paused != null) saved.put("pauses", new JSONArray(pauses));
+        else saved.remove("pauses");
+        Event event = new Event(UUID.randomUUID().toString(), trip.id, "member_policy", at, saved);
         policies.putAll(LedgerTotals.extractPolicies(java.util.Collections.singletonList(event)));
-        requireParticipants(current, policies);
+        // A late historical record without a participant is settled at cost. It must
+        // not prevent a return today. Join-point edits still validate the full history.
+        if (paused == null) requireParticipants(current, policies);
         if (!writeEvent(getWritableDatabase(), current, event, WriteMode.LOCAL, null, 0))
             throw new IllegalStateException("未能保存分摊规则，请重试");
     }
@@ -1298,6 +1447,9 @@ final class LedgerStore extends SQLiteOpenHelper {
     private void requireParticipants(Trip current, Map<String, LedgerTotals.MemberPolicy> policies) {
         // A restored participant can be the new organizer and still have an earlier exclusion.
         if (policies.size() == current.people()) {
+            boolean active = false;
+            for (LedgerTotals.MemberPolicy rule : policies.values()) if (!rule.paused()) active = true;
+            if (!active) throw new IllegalArgumentException("请先恢复至少一名成员的共同分摊");
             int empty = 0;
             for (Event expense : LedgerRevisions.visibleRecords(events(current.id))) {
                 if (!"expense".equals(expense.kind) || !"shared".equals(expense.data.optString("mode"))) continue;
@@ -1309,6 +1461,17 @@ final class LedgerStore extends SQLiteOpenHelper {
             }
             if (empty > 0) throw new IllegalArgumentException("有 " + empty + " 笔共同支出无人承担，请保留一名参与者");
         }
+    }
+
+    // Only order same-clock local saves. Never lift a new timestamp to a future
+    // expense or policy received from another device, including after a clock reset.
+    private long lastWallTime, lastLocalTime;
+    private long localLedgerTime(boolean boundary) {
+        long now = System.currentTimeMillis();
+        if (now < lastWallTime) lastLocalTime = 0;
+        lastWallTime = now;
+        lastLocalTime = Math.max(now, boundary ? lastLocalTime + 1 : lastLocalTime);
+        return lastLocalTime;
     }
 
     synchronized Event add(String tripId, String kind, JSONObject data) {
@@ -1342,7 +1505,8 @@ final class LedgerStore extends SQLiteOpenHelper {
 
     private Event appendLocal(SQLiteDatabase db, Trip trip, String kind, JSONObject data) {
         if (!teamReady(trip)) throw new IllegalArgumentException("请完成首次设备登记");
-        Event event = new Event(UUID.randomUUID().toString(), trip.id, kind, System.currentTimeMillis(), data);
+        long at = trip.team != null && "expense".equals(kind) ? localLedgerTime(false) : System.currentTimeMillis();
+        Event event = new Event(UUID.randomUUID().toString(), trip.id, kind, at, data);
         try {
             if (!writeEvent(db, trip, event, WriteMode.LOCAL, null, 0))
                 throw new IllegalStateException("流水未保存，请重试");

@@ -11,7 +11,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
-import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -53,10 +52,12 @@ final class TripReportView {
     private final LedgerStyle style;
     private Map<String, String> convertedQuotes = Collections.emptyMap();
     private CurrencyConversion conversion;
+    private CurrencyConversion spendingConversion;
     private String baseCurrency;
     private String rateHint;
-    private boolean showConverted = true;
     private boolean showMemberOriginal;
+    private boolean showFundsOriginal = true;
+    private String ratioCurrency = "";
 
     private TripReportView(Activity activity) {
         this.activity = activity;
@@ -82,10 +83,12 @@ final class TripReportView {
                 statistics.rates, allCurrencies);
         baseCurrency = initial.baseCurrency;
         conversion = completeConversion(initial.conversion, allCurrencies);
+        // A missing quote for a cash-only currency must not disable the expense total.
+        Set<String> spendingCurrencies = statistics.report.spentMinor.keySet();
+        spendingConversion = LedgerCurrencyRates.resolve(statistics.rates, spendingCurrencies).conversion;
         convertedQuotes = initial.quotes;
         boolean missing = conversion == null && allCurrencies.stream().anyMatch(code -> !code.equals(baseCurrency));
         rateHint = missing ? " · 汇率未齐" : initial.usingReference ? " · 参考汇率" : "";
-        showConverted = conversion != null;
 
         Dialog dialog = new Dialog(activity, R.style.LedgerTheme);
         dialog.setTitle(TITLE);
@@ -111,21 +114,18 @@ final class TripReportView {
         Runnable[] rebuild = new Runnable[1];
         BiConsumer<String, Map<String, String>> onConverted = (currency, quotes) -> {
             baseCurrency = currency;
-            conversion = completeConversion(new CurrencyConversion(currency, quotes), allCurrencies);
+            CurrencyConversion updated = new CurrencyConversion(currency, quotes);
+            conversion = completeConversion(updated, allCurrencies);
+            spendingConversion = completeConversion(updated, spendingCurrencies);
             convertedQuotes = Collections.unmodifiableMap(new LinkedHashMap<>(quotes));
             rateHint = conversion == null ? " · 汇率未齐" : "";
-            showConverted = conversion != null;
             showMemberOriginal = false;
             rebuild[0].run();
         };
         Runnable convert = openSettlement == null ? null : () -> openSettlement.accept(onConverted);
-        Runnable toggleMemberMode = () -> {
-            showMemberOriginal = !showMemberOriginal;
-            rebuild[0].run();
-        };
         rebuild[0] = () -> {
             body.removeAllViews();
-            buildReport(body, statistics, executor, convert, openExport, toggleMemberMode);
+            buildReport(body, statistics, executor, convert, openExport);
         };
         rebuild[0].run();
 
@@ -170,7 +170,7 @@ final class TripReportView {
     }
 
     private void buildReport(LinearLayout body, TripStatistics statistics, Executor executor,
-                             Runnable convert, Runnable openExport, Runnable toggleMemberMode) {
+                             Runnable convert, Runnable openExport) {
         LinearLayout header = column();
         header.setPadding(style.dp(4), style.dp(2), style.dp(4), style.dp(10));
         LinearLayout headRow = new LinearLayout(activity);
@@ -227,9 +227,7 @@ final class TripReportView {
         metaGrid.addView(metaCell("币种", report.currencyCount + " 种"), new LinearLayout.LayoutParams(0, WRAP, 1));
         header.addView(metaGrid, new LinearLayout.LayoutParams(FULL, WRAP));
 
-        String scope = statistics.pending ? "含待同步账目 · 按本机当前记录统计"
-                : solo ? "本机账目统计" : "已同步账目统计";
-        caption(header, scope, statistics.pending ? style.warning : style.muted);
+        if (statistics.pending) caption(header, "含待同步账目", style.warning);
         if (!report.memberPolicies.isEmpty()) {
             for (LedgerTotals.MemberPolicy policy : report.memberPolicies.values()) {
                 String who = statistics.trip.nameOf(policy.target);
@@ -242,6 +240,7 @@ final class TripReportView {
                     if (excluded > 0) policyText += "，另排除 " + excluded + " 笔";
                 }
                 if (!policyText.isEmpty()) caption(header, policyText, style.muted);
+                if (policy.pauseCount() > 0) caption(header, who + " " + policy.pauseSummary(), style.muted);
             }
         }
 
@@ -250,14 +249,21 @@ final class TripReportView {
         if (totals == null || totals.entries.size() <= 1) {
             caption(totalsCard, "暂无支出", style.muted);
         } else {
-            addTotals(totalsCard, totals);
-            addRatioSection(body, section(report, "消费分类"), true);
-            addRatioSection(body, section(report, "支出类型"), false);
+            addTotals(totalsCard, totals, report);
+            addSpendingRatios(body, report);
         }
-        addMemberSection(body, totalsCard, report, convert, toggleMemberMode);
-        addFundsSection(body, statistics.trip, section(report, "资金往来"));
+        Button share = report.settlement.isComplete()
+                ? style.button("一键分享结算", LedgerStyle.Action.PRIMARY, null) : null;
+        Runnable refreshShare = () -> {
+            if (share != null) bindSettlementAction(share, statistics, executor);
+        };
+        addMemberSection(body, totalsCard, report, convert, refreshShare);
+        addFundsSection(body, section(report, "资金往来"));
         addSection(body, section(report, "账本提醒"));
-        if (report.settlement.isComplete()) addSettlementActions(body, statistics, executor);
+        if (share != null) {
+            refreshShare.run();
+            body.addView(share, new LinearLayout.LayoutParams(FULL, WRAP));
+        }
     }
 
     private LinearLayout metaCell(String label, String value) {
@@ -273,120 +279,66 @@ final class TripReportView {
         return cell;
     }
 
-    private void addTotals(LinearLayout summary, LedgerReport.Section totals) {
-        SortedMap<String, BigInteger> original = new TreeMap<>();
+    private void addTotals(LinearLayout summary, LedgerReport.Section totals, LedgerReport report) {
         String count = "";
-        for (LedgerReport.Entry entry : totals.entries) {
+        for (LedgerReport.Entry entry : totals.entries)
             if ("支出笔数".equals(entry.label)) count = entry.value + "支出";
-            for (LedgerReport.AmountColumn column : entry.amountColumns)
-                column.values.forEach((code, value) -> original.merge(code, value, BigInteger::add));
-        }
         TextView tally = style.text(count, LedgerStyle.CAPTION, style.muted);
         tally.setTypeface(LedgerStyle.MEDIUM);
         LinearLayout title = style.fittingRow(style.sectionHeading(totals.title), tally);
         title.setPadding(0, 0, 0, style.dp(4));
         summary.addView(title, new LinearLayout.LayoutParams(FULL, WRAP));
 
-        String base = baseCurrency;
-        if (showConverted && conversion != null && (original.size() > 1 || !original.containsKey(base))) {
-            SortedMap<String, BigInteger> converted = conversion.convertColumn(original);
-            BigInteger heroVal = converted.get(base);
-            if (heroVal != null) {
-                String heroStr = formatMinor(heroVal, base) + " " + base;
-                TextView hero = style.text(style.styledMoney(heroStr.replace(' ', '\u00a0'), 0.86f, 0.56f),
-                        28, style.title);
-                hero.setFontFeatureSettings("tnum");
-                hero.setTypeface(Typeface.DEFAULT_BOLD);
-                hero.setIncludeFontPadding(false);
-                hero.setPadding(0, style.dp(2), 0, style.dp(8));
-                summary.addView(hero, new LinearLayout.LayoutParams(FULL, WRAP));
-                style.divider(summary);
-
-                GridLayout grid = new GridLayout(activity);
-                grid.setColumnCount(2);
-                grid.setPadding(0, style.dp(6), 0, style.dp(2));
-                List<String> codes = new ArrayList<>(original.keySet());
-                codes.sort((a, b) -> a.equals(base) ? -1 : b.equals(base) ? 1 : a.compareTo(b));
-                for (int i = 0; i < codes.size(); i++) {
-                    String code = codes.get(i);
-                    LinearLayout cell = new LinearLayout(activity);
-                    cell.setOrientation(LinearLayout.HORIZONTAL);
-                    cell.setGravity(Gravity.CENTER_VERTICAL);
-                    cell.setPadding(i % 2 == 1 ? style.dp(10) : 0, style.dp(3), i % 2 == 0 ? style.dp(10) : 0, style.dp(3));
-                    cell.addView(style.text(code, 12, style.muted), new LinearLayout.LayoutParams(WRAP, WRAP));
-                    TextView val = style.text(style.styledDecimal(formatMinor(original.get(code), code), 0.88f), 14, style.title);
-                    val.setTypeface(LedgerStyle.MEDIUM);
-                    val.setFontFeatureSettings("tnum");
-                    val.setGravity(Gravity.END);
-                    val.setSingleLine(true);
-                    cell.addView(val, new LinearLayout.LayoutParams(0, WRAP, 1));
-                    GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
-                            GridLayout.spec(i / 2), GridLayout.spec(i % 2, 1f));
-                    glp.width = 0;
-                    grid.addView(cell, glp);
-                }
-                summary.addView(grid, new LinearLayout.LayoutParams(FULL, WRAP));
-                return;
-            }
-        }
-        List<String> values = new ArrayList<>();
-        for (String code : original.keySet()) values.add(formatMinor(original.get(code), code) + " " + code);
-        style.spendingTotals(summary, values.toArray(new String[0]), base);
+        style.spendingSummary(summary, report.spentMinor, baseCurrency, spendingConversion);
     }
 
-    private void addRatioSection(LinearLayout body, LedgerReport.Section section, boolean categoryColors) {
-        if (section == null) return;
-        List<LedgerReport.Entry> rows = filterSectionRows(section);
-        if (rows.isEmpty()) return;
-        String singleCur = singleCurrencyForSection(rows);
-        if (singleCur == null) {
-            // Only falls back if an exotic unmapped currency has no reference rate.
-            LinearLayout card = style.sectionCard(body, section.title, null);
-            for (LedgerReport.Entry entry : rows) {
-                LedgerReport.AmountColumn col = convertColumns(entry.amountColumns).get(0);
-                LinearLayout labelRow = new LinearLayout(activity);
-                labelRow.setOrientation(LinearLayout.HORIZONTAL);
-                labelRow.setGravity(Gravity.CENTER_VERTICAL);
-                if (categoryColors) {
-                    View dot = new View(activity);
-                    dot.setBackground(style.rounded(categoryDotColor(entry.label), Color.TRANSPARENT, 4));
-                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(style.dp(7), style.dp(7));
-                    dotLp.setMarginEnd(style.dp(7));
-                    labelRow.addView(dot, dotLp);
-                }
-                labelRow.addView(style.text(entry.label, LedgerStyle.BODY, style.ink));
-                LinearLayout values = column();
-                for (String code : new TreeSet<>(col.values.keySet())) {
-                    TextView value = style.text(style.styledMoney(amount(col, code) + " " + code, .9f, .76f), 15, style.title);
-                    value.setTypeface(LedgerStyle.MEDIUM);
-                    value.setFontFeatureSettings("tnum");
-                    value.setGravity(Gravity.END);
-                    values.addView(value, new LinearLayout.LayoutParams(FULL, WRAP));
-                }
-                LinearLayout row = style.fittingRow(labelRow, values);
-                row.setPadding(0, style.dp(7), 0, style.dp(7));
-                card.addView(row, new LinearLayout.LayoutParams(FULL, WRAP));
-            }
+    private void addSpendingRatios(LinearLayout body, LedgerReport report) {
+        List<String> currencies = new ArrayList<>(report.spentMinor.keySet());
+        if (currencies.isEmpty()) return;
+        if (currencies.size() == 1) {
+            body.addView(ratioPage(report, currencies.get(0)), new LinearLayout.LayoutParams(FULL, WRAP));
             return;
         }
-        BigInteger total = BigInteger.ZERO;
-        for (LedgerReport.Entry entry : rows) {
-            if (entry.amountColumns.isEmpty()) continue;
-            LedgerReport.AmountColumn col = convertColumns(entry.amountColumns).get(0);
-            total = total.add(col.values.getOrDefault(singleCur, BigInteger.ZERO));
+        CurrencyPager pager = new CurrencyPager(activity, style, currencies, ratioCurrency,
+                currency -> ratioPage(report, currency), currency -> ratioCurrency = currency);
+        pager.setContentDescription("支出统计币种");
+        body.addView(pager, new LinearLayout.LayoutParams(FULL, WRAP));
+    }
+
+    private View ratioPage(LedgerReport report, String currency) {
+        LinearLayout ratios = column();
+        ratios.setContentDescription(currency + " 支出占比");
+        addRatioSection(ratios, section(report, "消费分类"), currency, true);
+        addRatioSection(ratios, section(report, "支出类型"), currency, false);
+        return ratios;
+    }
+
+    // Ratios compare original minor units in exactly one currency, never rounded equivalents.
+    static Map<String, BigInteger> ratioAmounts(LedgerReport.Section section, String currency) {
+        Map<String, BigInteger> amounts = new LinkedHashMap<>();
+        if (section != null) for (LedgerReport.Entry entry : section.entries) {
+            if (entry.amountColumns.size() != 1) continue;
+            BigInteger value = entry.amountColumns.get(0).values.get(currency);
+            if (value != null && value.signum() > 0) amounts.put(entry.label, value);
         }
-        TextView rightTotal = style.text("共 " + formatMinor(total, singleCur) + " " + singleCur, 12, style.muted);
+        return amounts;
+    }
+
+    private void addRatioSection(LinearLayout body, LedgerReport.Section section,
+                                 String currency, boolean categoryColors) {
+        Map<String, BigInteger> amounts = ratioAmounts(section, currency);
+        if (amounts.isEmpty()) return;
+        BigInteger total = BigInteger.ZERO;
+        for (BigInteger amount : amounts.values()) total = total.add(amount);
+        Map<String, String> percentages = LedgerPercentages.labels(amounts, total);
+        TextView rightTotal = style.text("共 " + formatMinor(total, currency) + " " + currency, 12, style.muted);
         rightTotal.setFontFeatureSettings("tnum");
         LinearLayout card = style.sectionCard(body, section.title, rightTotal);
-        double totalDouble = total.doubleValue();
-        for (int i = 0; i < rows.size(); i++) {
-            LedgerReport.Entry entry = rows.get(i);
-            if (entry.amountColumns.isEmpty()) continue;
-            LedgerReport.AmountColumn col = convertColumns(entry.amountColumns).get(0);
-            BigInteger val = col.values.getOrDefault(singleCur, BigInteger.ZERO);
-            float ratio = totalDouble > 0d ? (float) (val.doubleValue() / totalDouble) : 0f;
-            int pct = totalDouble > 0d ? (int) Math.round(ratio * 100d) : 0;
-            int color = categoryColors ? categoryDotColor(entry.label) : LedgerCharts.neutralTone(style, i);
+        int index = 0;
+        for (Map.Entry<String, BigInteger> entry : amounts.entrySet()) {
+            BigInteger val = entry.getValue();
+            float ratio = (float) (val.doubleValue() / total.doubleValue());
+            int color = categoryColors ? categoryDotColor(entry.getKey()) : LedgerCharts.neutralTone(style, index++);
 
             LinearLayout block = column();
             block.setPadding(0, style.dp(6), 0, style.dp(6));
@@ -400,8 +352,9 @@ final class TripReportView {
                 dotLp.setMarginEnd(style.dp(7));
                 left.addView(dot, dotLp);
             }
-            left.addView(style.text(entry.label, LedgerStyle.LABEL, style.ink));
-            TextView right = style.text(formatMinor(val, singleCur) + "  (" + pct + "%)", LedgerStyle.LABEL, style.title);
+            left.addView(style.text(entry.getKey(), LedgerStyle.LABEL, style.ink));
+            TextView right = style.text(formatMinor(val, currency) + "  (" + percentages.get(entry.getKey()) + ")",
+                    LedgerStyle.LABEL, style.title);
             right.setFontFeatureSettings("tnum");
             right.setTypeface(LedgerStyle.MEDIUM);
             right.setGravity(Gravity.END);
@@ -454,14 +407,28 @@ final class TripReportView {
     }
 
     private void addMemberSection(LinearLayout body, LinearLayout totalsCard, LedgerReport report,
-                                  Runnable convert, Runnable toggleMemberMode) {
-        CurrencyConversion rates = showConverted && !showMemberOriginal ? conversion : null;
+                                  Runnable convert, Runnable refreshShare) {
+        CurrencyConversion rates = showMemberOriginal ? null : conversion;
         List<MemberAmounts> rows = memberAmounts(report, rates);
         if (rows.isEmpty()) {
             if (!collectCurrencies(report).isEmpty()) addRateSettingsRow(totalsCard, convert);
             return;
         }
 
+        LinearLayout amounts = column();
+        View mode = currencyModeControls(showMemberOriginal, original -> {
+            showMemberOriginal = original;
+            amounts.removeAllViews();
+            populateMemberRows(amounts, report, memberAmounts(report, original ? null : conversion));
+            refreshShare.run();
+        });
+        LinearLayout card = style.sectionCard(body, "成员付款与承担", mode);
+        populateMemberRows(amounts, report, rows);
+        card.addView(amounts, new LinearLayout.LayoutParams(FULL, WRAP));
+        addRateSettingsRow(card, convert);
+    }
+
+    private void populateMemberRows(LinearLayout card, LedgerReport report, List<MemberAmounts> rows) {
         Map<String, BigInteger> maxima = new TreeMap<>();
         for (MemberAmounts row : rows) {
             for (String code : row.currencies) {
@@ -471,13 +438,11 @@ final class TripReportView {
             }
         }
 
-        LinearLayout card = style.sectionCard(body, "成员付款与承担", memberTrailingControls(convert, toggleMemberMode));
         boolean single = maxima.size() == 1;
         for (int i = 0; i < rows.size(); i++) {
             MemberAmounts row = rows.get(i);
             if (i > 0) style.divider(card);
             int color = LedgerCharts.memberColor(activity, row.entry.memberIndex);
-            int shareColor = Color.argb(115, Color.red(color), Color.green(color), Color.blue(color));
             LinearLayout block = column();
             block.setPadding(0, style.dp(8), 0, style.dp(8));
             TextView memberName = style.heading(row.entry.label, MEMBER_TITLE_SIZE);
@@ -501,11 +466,10 @@ final class TripReportView {
                 block.addView(memberBarRow("实付", formatMinor(paid, code),
                         (float) (paid.doubleValue() / max), color, false), new LinearLayout.LayoutParams(FULL, WRAP));
                 block.addView(memberBarRow("承担", formatMinor(share, code),
-                        (float) (share.doubleValue() / max), shareColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
+                        (float) (share.doubleValue() / max), color, true), new LinearLayout.LayoutParams(FULL, WRAP));
             }
             card.addView(block, new LinearLayout.LayoutParams(FULL, WRAP));
         }
-        addRateSettingsRow(card, convert);
     }
 
     private TextView balanceLabel(BigInteger balance, String code, boolean single) {
@@ -514,9 +478,7 @@ final class TripReportView {
         if (balance == null) label = "暂无法结算";
         else if (sign == 0) label = single ? "已平 " + code : "已平";
         else label = (sign > 0 ? "应收 +" : "应付 ") + formatMinor(balance, code) + " " + code;
-        int color = sign > 0 ? activity.getColor(R.color.ledger_cat_lodging)
-                : sign < 0 ? activity.getColor(R.color.ledger_cat_meals) : style.muted;
-        TextView view = style.text(label, 12, color);
+        TextView view = style.text(label, 12, sign == 0 ? style.muted : style.ink);
         view.setFontFeatureSettings("tnum");
         view.setTypeface(LedgerStyle.MEDIUM);
         view.setGravity(Gravity.END);
@@ -547,55 +509,73 @@ final class TripReportView {
         card.addView(row, new LinearLayout.LayoutParams(FULL, WRAP));
     }
 
-    private View memberTrailingControls(Runnable convert, Runnable toggleMemberMode) {
+    // Keep the header attached during a mode change so the thumb can finish its glide.
+    private SelectionTrack currencyModeControls(boolean original, Consumer<Boolean> onChanged) {
         if (conversion == null) return null;
-        LinearLayout toggle = new LinearLayout(activity);
-        toggle.setOrientation(LinearLayout.HORIZONTAL);
-        toggle.setGravity(Gravity.CENTER_VERTICAL);
-        toggle.addView(underlineToggleTab("折算", !showMemberOriginal, () -> {
-            if (showMemberOriginal) toggleMemberMode.run();
-        }));
-        LinearLayout.LayoutParams secondLp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        secondLp.setMarginStart(style.dp(12));
-        toggle.addView(underlineToggleTab("原币", showMemberOriginal, () -> {
-            if (!showMemberOriginal) toggleMemberMode.run();
-        }), secondLp);
-        return toggle;
+        SelectionTrack track = style.choiceTrack();
+        String[] labels = {"折算", "原币"};
+        TextView[] tabs = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            TextView tab = style.text(labels[i], LedgerStyle.CAPTION, style.muted);
+            tabs[i] = tab;
+            tab.setGravity(Gravity.CENTER);
+            tab.setSingleLine();
+            tab.setIncludeFontPadding(false);
+            tab.setTypeface(LedgerStyle.MEDIUM);
+            tab.setMinHeight(style.dp(44));
+            tab.setMinWidth(style.dp(44));
+            tab.setPadding(style.dp(7), style.dp(4), style.dp(7), style.dp(4));
+            tab.setFocusable(true);
+            tab.setOnClickListener(v -> {
+                track.select(index);
+                if (tab.isSelected()) return;
+                LedgerStyle.hapticTick(v);
+                selectCurrencyMode(tabs, index);
+                onChanged.accept(index == 1);
+            });
+            track.addView(tab, new LinearLayout.LayoutParams(WRAP, WRAP));
+        }
+        track.setOnDragPreview(index -> tintCurrencyMode(tabs, index),
+                () -> tintCurrencyMode(tabs, tabs[1].isSelected() ? 1 : 0));
+        int selected = original ? 1 : 0;
+        selectCurrencyMode(tabs, selected);
+        track.select(selected);
+        return track;
     }
 
-    private View underlineToggleTab(String text, boolean active, Runnable onClick) {
-        LinearLayout tab = column();
-        tab.setGravity(Gravity.CENTER_HORIZONTAL);
-        tab.setPadding(style.dp(4), style.dp(6), style.dp(4), style.dp(2));
-        TextView label = style.text(text, LedgerStyle.CAPTION, active ? style.primary : style.muted);
-        label.setTypeface(active ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
-        label.setIncludeFontPadding(false);
-        tab.addView(label, new LinearLayout.LayoutParams(WRAP, WRAP));
-        View line = new View(activity);
-        line.setBackgroundColor(active ? style.primary : Color.TRANSPARENT);
-        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(FULL, style.dp(2));
-        lineLp.topMargin = style.dp(3);
-        tab.addView(line, lineLp);
-        tab.setClickable(true);
-        tab.setFocusable(true);
-        tab.setOnClickListener(v -> {
-            LedgerStyle.hapticTick(v);
-            onClick.run();
-        });
-        return tab;
+    private void selectCurrencyMode(TextView[] tabs, int selected) {
+        for (int i = 0; i < tabs.length; i++) tabs[i].setSelected(i == selected);
+        tintCurrencyMode(tabs, selected);
     }
 
-    private void addFundsSection(LinearLayout body, LedgerStore.Trip trip, LedgerReport.Section section) {
+    private void tintCurrencyMode(TextView[] tabs, int selected) {
+        for (int i = 0; i < tabs.length; i++)
+            tabs[i].setTextColor(i == selected ? style.primary : style.muted);
+    }
+
+    private void addFundsSection(LinearLayout body, LedgerReport.Section section) {
         if (section == null) return;
         List<LedgerReport.Entry> rows = filterSectionRows(section);
         if (rows.isEmpty()) return;
-        String base = conversion != null ? conversion.target : "CNY";
-        String unit = (showConverted && conversion != null) ? base : singleCurrencyRaw(rows);
+        String originalUnit = singleCurrencyRaw(rows);
+        LinearLayout amounts = column();
+        View mode = baseCurrency.equals(originalUnit) ? null : currencyModeControls(showFundsOriginal, original -> {
+            showFundsOriginal = original;
+            amounts.removeAllViews();
+            populateFundsRows(amounts, rows, originalUnit);
+        });
+        LinearLayout card = style.sectionCard(body, section.title, mode);
+        populateFundsRows(amounts, rows, originalUnit);
+        card.addView(amounts, new LinearLayout.LayoutParams(FULL, WRAP));
+    }
+
+    private void populateFundsRows(LinearLayout card, List<LedgerReport.Entry> rows, String originalUnit) {
+        String unit = !showFundsOriginal && conversion != null ? conversion.target : originalUnit;
         if (unit == null) {
-            addSection(body, section);
+            populateEntries(card, rows);
             return;
         }
-        LinearLayout card = style.sectionCard(body, section.title, null);
 
         for (int i = 0; i < rows.size(); i++) {
             LedgerReport.Entry entry = rows.get(i);
@@ -621,14 +601,12 @@ final class TripReportView {
                     maxVal = maxVal.max(mOut).max(mIn);
                 }
                 double maxD = maxVal.doubleValue();
-                for (int mIdx = 0; mIdx < entry.memberTotals.size(); mIdx++) {
-                    LedgerReport.Entry member = entry.memberTotals.get(mIdx);
+                for (LedgerReport.Entry member : entry.memberTotals) {
                     if (member.amountColumns.size() < 2) continue;
                     List<LedgerReport.AmountColumn> mCols = convertColumns(member.amountColumns);
                     BigInteger mOut = mCols.get(0).values.getOrDefault(unit, BigInteger.ZERO);
                     BigInteger mIn = mCols.get(1).values.getOrDefault(unit, BigInteger.ZERO);
-                    int mColor = LedgerCharts.memberColor(activity, memberSeatIndex(trip, member.label, mIdx));
-                    int mSubColor = Color.argb(115, Color.red(mColor), Color.green(mColor), Color.blue(mColor));
+                    int mColor = LedgerCharts.memberColor(activity, member.memberIndex);
                     LinearLayout mBlock = column();
                     mBlock.setPadding(0, style.dp(8), 0, style.dp(2));
                     LinearLayout mHead = new LinearLayout(activity);
@@ -642,7 +620,7 @@ final class TripReportView {
                     mBlock.addView(memberBarRow("换出", formatMinor(mOut, unit),
                             (float) (mOut.doubleValue() / maxD), mColor, false), new LinearLayout.LayoutParams(FULL, WRAP));
                     mBlock.addView(memberBarRow("换入", formatMinor(mIn, unit),
-                            (float) (mIn.doubleValue() / maxD), mSubColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
+                            (float) (mIn.doubleValue() / maxD), mColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
                     group.addView(mBlock, new LinearLayout.LayoutParams(FULL, WRAP));
                 }
                 card.addView(group, new LinearLayout.LayoutParams(FULL, WRAP));
@@ -653,16 +631,18 @@ final class TripReportView {
                 group.setPadding(0, style.dp(8), 0, style.dp(6));
                 group.addView(fundHeaderRow(entry.label, entry.amountNote,
                         formatMinor(total, unit), unit));
-                if (!entry.memberTotals.isEmpty() && total.signum() > 0) {
-                    double totalD = total.doubleValue();
-                    for (int mIdx = 0; mIdx < entry.memberTotals.size(); mIdx++) {
-                        LedgerReport.Entry member = entry.memberTotals.get(mIdx);
+                if (!entry.memberTotals.isEmpty()) {
+                    Map<LedgerReport.Entry, BigInteger> memberValues = new LinkedHashMap<>();
+                    for (LedgerReport.Entry member : entry.memberTotals) {
                         if (member.amountColumns.isEmpty()) continue;
                         List<LedgerReport.AmountColumn> mCols = convertColumns(member.amountColumns);
-                        BigInteger mVal = mCols.get(0).values.getOrDefault(unit, BigInteger.ZERO);
-                        float ratio = (float) (mVal.doubleValue() / totalD);
-                        int pct = (int) Math.round(ratio * 100d);
-                        int mColor = LedgerCharts.memberColor(activity, memberSeatIndex(trip, member.label, mIdx));
+                        memberValues.put(member, mCols.get(0).values.getOrDefault(unit, BigInteger.ZERO));
+                    }
+                    Map<LedgerReport.Entry, String> percentages = LedgerPercentages.labels(memberValues, total);
+                    for (Map.Entry<LedgerReport.Entry, BigInteger> item : memberValues.entrySet()) {
+                        LedgerReport.Entry member = item.getKey();
+                        BigInteger mVal = item.getValue();
+                        int mColor = LedgerCharts.memberColor(activity, member.memberIndex);
                         LinearLayout mBlock = column();
                         mBlock.setPadding(0, style.dp(6), 0, style.dp(2));
                         LinearLayout left = new LinearLayout(activity);
@@ -674,15 +654,20 @@ final class TripReportView {
                         if (!member.amountNote.isEmpty()) {
                             left.addView(style.text("  " + member.amountNote, 12, style.muted));
                         }
-                        TextView right = style.text(formatMinor(mVal, unit) + "  (" + pct + "%)", 12, style.title);
+                        String amount = formatMinor(mVal, unit);
+                        if (!percentages.isEmpty()) amount += "  (" + percentages.get(member) + ")";
+                        TextView right = style.text(amount, 12, style.title);
                         right.setFontFeatureSettings("tnum");
                         right.setTypeface(LedgerStyle.MEDIUM);
                         right.setGravity(Gravity.END);
                         mBlock.addView(style.fittingRow(left, right), new LinearLayout.LayoutParams(FULL, WRAP));
-                        LedgerCharts.RatioBar bar = new LedgerCharts.RatioBar(activity, style, mColor, ratio);
-                        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(FULL, style.dp(4));
-                        barLp.topMargin = style.dp(5);
-                        mBlock.addView(bar, barLp);
+                        if (!percentages.isEmpty()) {
+                            float ratio = (float) (mVal.doubleValue() / total.doubleValue());
+                            LedgerCharts.RatioBar bar = new LedgerCharts.RatioBar(activity, style, mColor, ratio);
+                            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(FULL, style.dp(4));
+                            barLp.topMargin = style.dp(5);
+                            mBlock.addView(bar, barLp);
+                        }
                         group.addView(mBlock, new LinearLayout.LayoutParams(FULL, WRAP));
                     }
                 }
@@ -691,18 +676,6 @@ final class TripReportView {
                 stat(card, entry, LedgerStyle.BODY);
             }
         }
-    }
-
-    private static int memberSeatIndex(LedgerStore.Trip trip, String displayName, int fallback) {
-        if (trip != null && displayName != null) {
-            for (int k = 0; k < trip.people(); k++) {
-                String seatName = trip.nameOf(trip.member(k));
-                if (displayName.equals(seatName) || displayName.equals(seatName + "（我）")) {
-                    return k;
-                }
-            }
-        }
-        return fallback;
     }
 
     private LinearLayout fundHeaderRow(String label, String countNote, String valueText, String unit) {
@@ -730,7 +703,8 @@ final class TripReportView {
         lbl.setMinWidth(style.dp(34));
         row.addView(lbl);
         LedgerCharts.RatioBar bar = new LedgerCharts.RatioBar(activity, style, color, ratio);
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(0, style.dp(5), 1);
+        // Keep the member's hue and contrast on both bars, with a finer secondary stroke.
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(0, style.dp(subtle ? 3 : 5), 1);
         barLp.setMargins(style.dp(6), 0, style.dp(8), 0);
         row.addView(bar, barLp);
         TextView val = style.text(valueText, 12, subtle ? style.muted : style.title);
@@ -743,22 +717,12 @@ final class TripReportView {
     }
 
     private int categoryDotColor(String label) {
-        if (ExpenseCategory.TRANSPORT.label.equals(label)) return activity.getColor(R.color.ledger_cat_transport);
-        if (ExpenseCategory.LODGING.label.equals(label)) return activity.getColor(R.color.ledger_cat_lodging);
-        if (ExpenseCategory.MEALS.label.equals(label)) return activity.getColor(R.color.ledger_cat_meals);
-        return activity.getColor(R.color.ledger_cat_other);
+        for (ExpenseCategory category : ExpenseCategory.SHORTCUTS) {
+            if (category.label.equals(label)) return LedgerCharts.categoryColor(activity, category);
+        }
+        return LedgerCharts.categoryColor(activity, ExpenseCategory.OTHER);
     }
 
-    private String singleCurrencyForSection(List<LedgerReport.Entry> rows) {
-        TreeSet<String> currencies = new TreeSet<>();
-        for (LedgerReport.Entry entry : rows) {
-            if (entry.amountColumns.isEmpty()) continue;
-            for (LedgerReport.AmountColumn col : convertColumns(entry.amountColumns)) {
-                currencies.addAll(col.values.keySet());
-            }
-        }
-        return currencies.size() == 1 ? currencies.first() : null;
-    }
 
     private String singleCurrencyRaw(List<LedgerReport.Entry> rows) {
         TreeSet<String> currencies = new TreeSet<>();
@@ -789,15 +753,14 @@ final class TripReportView {
         return format.format(new BigDecimal(minor, scale));
     }
 
-    private void addSettlementActions(LinearLayout body, TripStatistics statistics, Executor executor) {
-        boolean convertedMode = showConverted && conversion != null;
+    private void bindSettlementAction(Button share, TripStatistics statistics, Executor executor) {
+        boolean convertedMode = !showMemberOriginal && conversion != null;
         List<LedgerSettlement.Debt> debts = convertedMode
                 ? statistics.report.settlement.convert(conversion.target, convertedQuotes)
                 : statistics.report.settlement.byCurrency();
         String shareCurrency = convertedMode ? conversion.target : "";
         Map<String, String> shareQuotes = convertedMode ? convertedQuotes : Collections.emptyMap();
-        Button share = style.button("一键分享结算", LedgerStyle.Action.PRIMARY, null);
-        body.addView(share, new LinearLayout.LayoutParams(FULL, WRAP));
+        share.setContentDescription(convertedMode ? "一键分享结算 · 折算 " + shareCurrency : "一键分享结算 · 原币");
         share.setOnClickListener(view -> SettlementShare.send(activity, executor, share, statistics.trip.name, shareCurrency,
                 debts, shareQuotes, statistics.settlementShareScope()));
     }
@@ -806,7 +769,10 @@ final class TripReportView {
         if (section == null) return;
         List<LedgerReport.Entry> rows = filterSectionRows(section);
         if (rows.isEmpty()) return;
-        LinearLayout card = style.sectionCard(body, section.title, null);
+        populateEntries(style.sectionCard(body, section.title, null), rows);
+    }
+
+    private void populateEntries(LinearLayout card, List<LedgerReport.Entry> rows) {
         for (int i = 0; i < rows.size(); i++) {
             LedgerReport.Entry entry = rows.get(i);
             if (i > 0 && (!entry.amountNote.isEmpty() || entry.amountColumns.size() > 1)) style.divider(card);
@@ -818,7 +784,7 @@ final class TripReportView {
     private void amountGroup(LinearLayout card, LedgerReport.Entry entry, boolean member) {
         if (!member && entry.amountColumns.size() == 1 && entry.memberTotals.isEmpty()
                 && entry.amountNote.isEmpty() && entry.amountColumns.get(0).label.isEmpty()) {
-            LedgerReport.AmountColumn column = convertColumns(entry.amountColumns).get(0);
+            LedgerReport.AmountColumn column = entry.amountColumns.get(0);
             LinearLayout values = column();
             for (String code : new TreeSet<>(column.values.keySet())) {
                 TextView value = style.text(style.styledMoney(amount(column, code) + " " + code, .9f, .76f),
@@ -835,12 +801,12 @@ final class TripReportView {
         }
         boolean singleMember = entry.memberTotals.size() == 1;
         addAmountHeading(card, style, entry.label, singleMember ? "" : entry.amountNote, member);
-        if (!singleMember) addAmountTable(card, style, convertColumns(entry.amountColumns), LedgerStyle.LABEL, member);
+        if (!singleMember) addAmountTable(card, style, entry.amountColumns, LedgerStyle.LABEL, member);
         for (LedgerReport.Entry subtotal : entry.memberTotals) amountGroup(card, subtotal, true);
     }
 
     private List<LedgerReport.AmountColumn> convertColumns(List<LedgerReport.AmountColumn> columns) {
-        if (!showConverted || conversion == null) return columns;
+        if (showFundsOriginal || conversion == null) return columns;
         List<LedgerReport.AmountColumn> converted = new ArrayList<>(columns.size());
         for (LedgerReport.AmountColumn column : columns) {
             converted.add(new LedgerReport.AmountColumn(column.label, conversion.convertColumn(column.values)));

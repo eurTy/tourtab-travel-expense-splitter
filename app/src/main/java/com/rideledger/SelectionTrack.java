@@ -1,13 +1,16 @@
 package com.rideledger;
 
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.animation.OvershootInterpolator;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 
@@ -15,18 +18,22 @@ import java.util.function.IntConsumer;
 
 /** A sliding background with direct drag, rubber-band edge resistance, and tap-to-jump. */
 final class SelectionTrack extends LinearLayout {
-    private static final OvershootInterpolator SNAP_BACK = new OvershootInterpolator(1.05f);
+    // Normalized critically damped spring, no overshoot into a neighbouring choice.
+    private static final TimeInterpolator SETTLE = t ->
+            (float) ((1 - (1 + 8 * t) * Math.exp(-8 * t)) / (1 - 9 * Math.exp(-8)));
     private final Drawable highlight;
+    private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int slop;
     private int selectedIndex = -1;
     private int highlighted = -1;
     private float position;
-    private float overscrollPx;
+    private float pressure, lift;
     private ValueAnimator motion;
-    private ValueAnimator bounceReset;
+    private ValueAnimator release;
     private boolean fitLabels;
-    private boolean draggable = true;
-    private boolean dragging, startedOnThumb, edgeSignalled;
+    private boolean tracking, dragging, startedOnThumb, edgeSignalled, committing;
+    private boolean crossed;
     private float downX, downY, grabOffset;
     private int underlineHeight, underlineInset;
     private IntConsumer dragPreview;
@@ -45,8 +52,18 @@ final class SelectionTrack extends LinearLayout {
         fitLabels = true;
     }
 
-    void setDraggable(boolean value) {
-        draggable = value;
+    boolean isCommittingDrag() { return committing; }
+
+    // The dock is rebuilt on a page change. Continue settling from the finger's
+    // last position instead of replaying the selection from the previous tab.
+    float thumbPosition() { return position; }
+
+    void resumeSelection(int index, float from) {
+        selectedIndex = index;
+        position = from;
+        lift = ValueAnimator.areAnimatorsEnabled() ? 1 : 0;
+        liftThumb(false);
+        animateTo(index);
     }
 
     void setOnDragPreview(IntConsumer preview, Runnable cancel) {
@@ -82,16 +99,6 @@ final class SelectionTrack extends LinearLayout {
         super.onMeasure(widthSpec, heightSpec);
     }
 
-    /** Follow a pointer without committing a choice or starting a new animation on every move. */
-    void preview(float index) {
-        if (motion != null) {
-            motion.cancel();
-            motion = null;
-        }
-        position = Math.max(0f, Math.min(index, getChildCount() - 1));
-        invalidate();
-    }
-
     void select(int index) {
         if (index == selectedIndex && (position == index || motion != null && motion.isRunning())) return;
         if (motion != null) motion.cancel();
@@ -107,14 +114,14 @@ final class SelectionTrack extends LinearLayout {
 
     private void animateTo(int index) {
         if (motion != null) motion.cancel();
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (position == index || !ValueAnimator.areAnimatorsEnabled()) {
             position = index;
             invalidate();
             return;
         }
         motion = ValueAnimator.ofFloat(position, index);
-        motion.setDuration(240);
-        motion.setInterpolator(LedgerStyle.EASE);
+        motion.setDuration(310);
+        motion.setInterpolator(SETTLE);
         motion.addUpdateListener(frame -> {
             position = (float) frame.getAnimatedValue();
             invalidate();
@@ -122,170 +129,248 @@ final class SelectionTrack extends LinearLayout {
         motion.start();
     }
 
-    private boolean isParentScrollableHorizontal() {
-        if (getOrientation() != HORIZONTAL || !(getParent() instanceof HorizontalScrollView)) return false;
-        HorizontalScrollView scroller = (HorizontalScrollView) getParent();
-        return scroller.canScrollHorizontally(-1) || scroller.canScrollHorizontally(1);
+    /** Hand the thumb to the track before HorizontalScrollView can consume the first move.
+     * A swipe elsewhere on an overflowing row still scrolls the list of choices. */
+    static class Viewport extends HorizontalScrollView {
+        private boolean delegate;
+
+        Viewport(Context context) { super(context); }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            // Route downs on the rounded outer inset to the nearest edge of the child.
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getChildCount() == 1) {
+                View track = getChildAt(0);
+                float x = Math.max(track.getLeft(), Math.min(event.getX() + getScrollX(), track.getRight() - 1)) - getScrollX();
+                float y = Math.max(track.getTop(), Math.min(event.getY(), track.getBottom() - 1));
+                if (x != event.getX() || y != event.getY()) {
+                    MotionEvent copy = MotionEvent.obtain(event);
+                    copy.setLocation(x, y);
+                    try { return super.dispatchTouchEvent(copy); }
+                    finally { copy.recycle(); }
+                }
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                SelectionTrack track = (SelectionTrack) getChildAt(0);
+                delegate = track != null && (track.fitsViewport() ||
+                        track.grabThumb(event.getX() + getScrollX() - track.getLeft()));
+            }
+            return !delegate && super.onInterceptTouchEvent(event);
+        }
     }
 
-    private boolean hitThumb(float x, float y) {
+    private boolean fitsViewport() {
+        if (!(getParent() instanceof HorizontalScrollView)) return true;
+        HorizontalScrollView host = (HorizontalScrollView) getParent();
+        return !host.canScrollHorizontally(-1) && !host.canScrollHorizontally(1);
+    }
+
+    // On a rapid re-grab during snap-back, the committed tab and the animated
+    // thumb are both valid targets, even inside an overflowing viewport.
+    private boolean grabThumb(float x) {
+        if (hitThumb(x)) return true;
+        View selected = getChildAt(selectedIndex);
+        if (selected == null || motion == null || !motion.isRunning()
+                || x < selected.getLeft() - dp(4) || x > selected.getRight() + dp(4)) return false;
+        motion.end();
+        return true;
+    }
+
+    private boolean hitThumb(float x) {
         if (selectedIndex < 0 || selectedIndex >= getChildCount()) return false;
         int start = Math.max(0, Math.min((int) position, getChildCount() - 1));
         View a = getChildAt(start), b = getChildAt(Math.min(start + 1, getChildCount() - 1));
         float fraction = position - start;
-        int left = Math.round(a.getLeft() + fraction * (b.getLeft() - a.getLeft()));
-        int right = Math.round(a.getRight() + fraction * (b.getRight() - a.getRight()));
-        int pad = dp(4);
-        if (getOrientation() == VERTICAL) {
-            int top = Math.round(a.getTop() + fraction * (b.getTop() - a.getTop()));
-            int bottom = Math.round(a.getBottom() + fraction * (b.getBottom() - a.getBottom()));
-            return y >= top - pad && y <= bottom + pad;
-        }
-        return x >= left - pad && x <= right + pad;
+        float left = a.getLeft() + fraction * (b.getLeft() - a.getLeft());
+        float right = a.getRight() + fraction * (b.getRight() - a.getRight());
+        return x >= left - dp(4) && x <= right + dp(4);
     }
 
-    private float childCenter(float index) {
-        int count = getChildCount();
-        float clamped = Math.max(0f, Math.min(index, count - 1));
-        int aIdx = (int) clamped;
-        int bIdx = Math.min(aIdx + 1, count - 1);
-        float frac = clamped - aIdx;
-        View a = getChildAt(aIdx), b = getChildAt(bIdx);
-        float ca = getOrientation() == VERTICAL ? (a.getTop() + a.getBottom()) / 2f : (a.getLeft() + a.getRight()) / 2f;
-        float cb = getOrientation() == VERTICAL ? (b.getTop() + b.getBottom()) / 2f : (b.getLeft() + b.getRight()) / 2f;
-        return ca + frac * (cb - ca);
+    private float center(int i) {
+        View v = getChildAt(i);
+        return (v.getLeft() + v.getRight()) * .5f;
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            startedOnThumb = grabThumb(downX);
+            tracking = getOrientation() == HORIZONTAL && getChildCount() > 1 && selectedIndex >= 0
+                    && isEnabled() && (startedOnThumb || fitsViewport());
+            if (tracking) {
+                edgeSignalled = crossed = false;
+                highlighted = selectedIndex;
+                int a = Math.max(0, Math.min((int) position, getChildCount() - 1));
+                float middle = center(a) + (position - a) * (center(Math.min(a + 1, getChildCount() - 1)) - center(a));
+                grabOffset = startedOnThumb ? downX - middle : 0f;
+                if (startedOnThumb) liftThumb(true);
+            }
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            tracking = false;
+            if (dragging) finishDrag(true);
+            liftThumb(false);
+        }
+        boolean handled = super.dispatchTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            tracking = false;
+            if (dragging) finishDrag(true);
+            liftThumb(false);
+        }
+        return handled;
+    }
+
+    private boolean startDrag(MotionEvent event) {
+        if (dragging) return true;
+        if (!tracking) return false;
+        float dx = Math.abs(event.getX() - downX), dy = Math.abs(event.getY() - downY);
+        if (dy > slop && dy >= dx) tracking = false;
+        if (!tracking || dx <= slop || dx <= dy) return false;
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        if (motion != null) motion.cancel();
+        dragging = true;
+        if (!startedOnThumb) liftThumb(true);
+        updateDrag(event.getX());
+        return true;
     }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-        if (!draggable || getChildCount() <= 1 || selectedIndex < 0 || !isEnabled()) {
-            return super.onInterceptTouchEvent(event);
-        }
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            downX = event.getX();
-            downY = event.getY();
-            edgeSignalled = false;
-            startedOnThumb = hitThumb(downX, downY);
-            if (startedOnThumb) {
-                float coord = getOrientation() == VERTICAL ? downY : downX;
-                grabOffset = coord - childCenter(position);
-            } else {
-                grabOffset = 0f;
-            }
-        } else if (action == MotionEvent.ACTION_MOVE) {
-            boolean vertical = getOrientation() == VERTICAL;
-            float primary = vertical ? event.getY() - downY : event.getX() - downX;
-            float cross = vertical ? event.getX() - downX : event.getY() - downY;
-            if (Math.abs(primary) > slop && Math.abs(primary) > Math.abs(cross)) {
-                if (isParentScrollableHorizontal() && !startedOnThumb) return false;
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                if (motion != null) motion.cancel();
-                if (bounceReset != null) bounceReset.cancel();
-                dragging = true;
-                highlighted = selectedIndex;
-                updateDrag(event);
-                return true;
-            }
-        }
-        return super.onInterceptTouchEvent(event);
+        return event.getActionMasked() == MotionEvent.ACTION_MOVE && startDrag(event);
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (!draggable || getChildCount() <= 1 || selectedIndex < 0 || !isEnabled()) {
-            return super.onTouchEvent(event);
+        // A down in the padding has no child touch target, so it skips onInterceptTouchEvent on move.
+        if (!tracking && !dragging) return super.onTouchEvent(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                if (dragging) updateDrag(event.getX());
+                else startDrag(event);
+                break;
+            case MotionEvent.ACTION_UP:
+                if (dragging) {
+                    updateDrag(event.getX());
+                    float dx = event.getX() - downX;
+                    if (startedOnThumb && !crossed && event.getEventTime() - event.getDownTime() < 240
+                            && Math.abs(dx) > dp(30) && Math.abs(position - selectedIndex) > .14f) {
+                        preview(selectedIndex + Math.signum(position - selectedIndex));
+                    }
+                    finishDrag(false);
+                }
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                if (dragging) finishDrag(true);
+                break;
         }
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            downX = event.getX();
-            downY = event.getY();
-            edgeSignalled = false;
-            startedOnThumb = hitThumb(downX, downY);
-            grabOffset = startedOnThumb ? ((getOrientation() == VERTICAL ? downY : downX) - childCenter(position)) : 0f;
-            return true;
-        }
-        if (dragging) {
-            if (action == MotionEvent.ACTION_MOVE) updateDrag(event);
-            else if (action == MotionEvent.ACTION_UP) finishDrag(false);
-            else if (action == MotionEvent.ACTION_CANCEL) finishDrag(true);
-            return true;
-        }
-        return super.onTouchEvent(event);
+        return true;
     }
 
-    private void updateDrag(MotionEvent event) {
-        int count = getChildCount();
-        if (count <= 1) return;
-        boolean vertical = getOrientation() == VERTICAL;
-        float startCenter = childCenter(0);
-        float endCenter = childCenter(count - 1);
-        float span = endCenter - startCenter;
-        if (span <= 0f) return;
-        float step = span / (count - 1);
-        float coord = (vertical ? event.getY() : event.getX()) - grabOffset;
-        float raw = (coord - startCenter) / step;
-        float clamped = Math.max(0f, Math.min(raw, count - 1));
-        float excess = raw - clamped;
-        position = clamped;
+    private float pointerX;
+    private long lastFrame;
+    private final Runnable edgeScroll = this::advanceAtEdge;
 
-        float trackPull = dp(6) * (float) Math.tanh(excess * 1.4f);
-        overscrollPx = dp(6) * (float) Math.tanh(excess * 1.6f);
-        if (vertical) setTranslationY(trackPull);
-        else setTranslationX(trackPull);
+    private void updateDrag(float x) {
+        previewAt(x - grabOffset);
+        if (!(getParent() instanceof Viewport) || fitsViewport()) return;
+        Viewport host = (Viewport) getParent();
+        pointerX = x - grabOffset + getLeft() - host.getScrollX();
+        removeCallbacks(edgeScroll);
+        lastFrame = getDrawingTime();
+        postOnAnimation(edgeScroll);
+    }
 
-        if (Math.abs(excess) > 0.08f) {
-            if (!edgeSignalled) {
-                edgeSignalled = true;
-                LedgerStyle.hapticTick(this);
-            }
-        } else {
-            edgeSignalled = false;
-        }
+    // Holding a thumb at the edge reveals choices beyond the first screen.
+    private void advanceAtEdge() {
+        if (!dragging || !(getParent() instanceof Viewport)) return;
+        Viewport host = (Viewport) getParent();
+        float width = Math.max(1, getWidth() / (float) getChildCount());
+        float zone = Math.min(width * .65f, host.getWidth() * .35f);
+        float overshoot = Math.min(0, pointerX - zone) + Math.max(0, pointerX - host.getWidth() + zone);
+        if (overshoot == 0 || !host.canScrollHorizontally(overshoot < 0 ? -1 : 1)) return;
+        long now = getDrawingTime();
+        float speed = Math.max(-width, Math.min(width, overshoot));
+        host.scrollBy(Math.round(Math.min(32, now - lastFrame) * speed / 180f), 0);
+        lastFrame = now;
+        previewAt(pointerX + host.getScrollX() - getLeft());
+        postOnAnimation(edgeScroll);
+    }
 
-        int nearest = Math.round(clamped);
-        if (nearest != highlighted) {
+    private void previewAt(float x) {
+        int i = 0;
+        while (i < getChildCount() - 2 && x > center(i + 1)) i++;
+        preview(i + (x - center(i)) / Math.max(1f, center(i + 1) - center(i)));
+    }
+
+    private void preview(float raw) {
+        position = Math.max(0f, Math.min(raw, getChildCount() - 1));
+        float excess = raw - position;
+        pressure = ValueAnimator.areAnimatorsEnabled() ? (float) Math.tanh(excess * 2.2f) : 0;
+        int nearest = Math.round(position);
+        boolean tick = nearest != highlighted;
+        if (tick) {
+            crossed = true;
             highlighted = nearest;
-            LedgerStyle.hapticTick(this);
-            if (dragPreview != null) dragPreview.accept(highlighted);
+            if (dragPreview != null) dragPreview.accept(nearest);
         }
+        if (Math.abs(excess) > .08f && !edgeSignalled) {
+            edgeSignalled = true;
+            tick = true;
+        } else if (excess == 0) edgeSignalled = false;
+        if (tick) LedgerStyle.hapticTick(this);
         invalidate();
     }
 
     private void finishDrag(boolean cancelled) {
+        removeCallbacks(edgeScroll);
         dragging = false;
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            if (getTranslationX() != 0f || getTranslationY() != 0f) {
-                animate().translationX(0f).translationY(0f)
-                        .setDuration(220).setInterpolator(SNAP_BACK).start();
-            }
-            if (overscrollPx != 0f) {
-                if (bounceReset != null) bounceReset.cancel();
-                bounceReset = ValueAnimator.ofFloat(overscrollPx, 0f);
-                bounceReset.setDuration(220);
-                bounceReset.setInterpolator(SNAP_BACK);
-                bounceReset.addUpdateListener(frame -> {
-                    overscrollPx = (float) frame.getAnimatedValue();
-                    invalidate();
-                });
-                bounceReset.start();
-            }
-        } else {
-            setTranslationX(0f);
-            setTranslationY(0f);
-            overscrollPx = 0f;
-            invalidate();
-        }
-        if (cancelled || highlighted < 0 || highlighted == selectedIndex) {
-            if (onDragCancel != null) onDragCancel.run();
-            animateTo(selectedIndex);
-        } else {
+        View target = getChildAt(highlighted);
+        if (!cancelled && selectedIndex != highlighted && target != null && target.isEnabled()
+                && target.isClickable() && target.getVisibility() == VISIBLE) {
             if (beforeDragCommit != null) beforeDragCommit.run();
-            View target = getChildAt(highlighted);
-            if (target != null && target.isEnabled()) target.performClick();
-            else {
-                if (onDragCancel != null) onDragCancel.run();
-                animateTo(selectedIndex);
+            committing = true;
+            try {
+                if (target.performClick()) return;
+            } finally {
+                committing = false;
             }
         }
+        if (onDragCancel != null) onDragCancel.run();
+        animateTo(selectedIndex);
+    }
+
+    private void liftThumb(boolean pressed) {
+        if (release != null) release.cancel();
+        if (!pressed && pressure == 0 && lift == 0) return;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            pressure = lift = 0;
+            invalidate();
+            return;
+        }
+        float from = lift, pull = pressure;
+        release = ValueAnimator.ofFloat(0, 1);
+        release.setDuration(pressed ? 140 : 285);
+        release.setInterpolator(pressed ? LedgerStyle.EASE : SETTLE);
+        release.addUpdateListener(frame -> {
+            float t = (float) frame.getAnimatedValue();
+            lift = from + ((pressed ? 1f : 0f) - from) * t;
+            if (!pressed) pressure = pull * (1f - t);
+            invalidate();
+        });
+        if (pressed) pressure = 0;
+        release.start();
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        sheen.setShader(new LinearGradient(0, 0, 0, Math.max(1, h),
+                new int[]{0x52ffffff, 0x0cffffff, 0x0b61738b, 0x26ffffff},
+                new float[]{0, .35f, .68f, 1}, Shader.TileMode.CLAMP));
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(Math.max(1f, getResources().getDisplayMetrics().density * .75f));
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
@@ -300,17 +385,16 @@ final class SelectionTrack extends LinearLayout {
                 top = Math.round(a.getTop() + fraction * (b.getTop() - a.getTop()));
                 bottom = Math.round(a.getBottom() + fraction * (b.getBottom() - a.getBottom()));
             }
-            if (overscrollPx != 0f) {
-                float squash = Math.min(0.06f, Math.abs(overscrollPx) / Math.max(1f, dp(80)));
-                int push = Math.round(overscrollPx * 0.4f);
-                if (getOrientation() == VERTICAL) {
-                    int delta = Math.round((bottom - top) * squash);
-                    if (overscrollPx > 0f) { top += delta + push; bottom += push; }
-                    else { top += push; bottom -= delta - push; }
-                } else {
-                    int delta = Math.round((right - left) * squash);
-                    if (overscrollPx > 0f) { left += delta + push; right += push; }
-                    else { left += push; right -= delta - push; }
+            // Deform only the selection, never the labels or the track itself.
+            if (getOrientation() == HORIZONTAL) {
+                int spread = Math.round(dp(3) * lift);
+                int squeeze = Math.round(Math.min(dp(16), .12f * (right - left)) * pressure);
+                left = Math.max(0, left - spread + Math.max(0, squeeze));
+                right = Math.min(getWidth(), right + spread + Math.min(0, squeeze));
+                if (underlineHeight == 0) {
+                    int rise = Math.round(dp(2) * lift);
+                    top = Math.max(0, top - rise);
+                    bottom = Math.min(getHeight(), bottom + rise);
                 }
             }
             if (underlineHeight > 0 && getOrientation() == HORIZONTAL) {
@@ -324,17 +408,28 @@ final class SelectionTrack extends LinearLayout {
             } else {
                 highlight.setBounds(left, top, right, bottom);
             }
+            if (underlineHeight == 0) highlight.setAlpha(255 - Math.round(58 * lift));
             highlight.draw(canvas);
+            if (underlineHeight == 0 && lift > 0) {
+                float inset = rim.getStrokeWidth() / 2f;
+                float radius = (bottom - top) * .5f;
+                sheen.setAlpha(Math.round(255 * lift));
+                rim.setColor(0x00ffffff);
+                rim.setAlpha(Math.round((130 + 92 * Math.abs(pressure)) * lift));
+                canvas.drawRoundRect(left, top, right, bottom, radius, radius, sheen);
+                canvas.drawRoundRect(left + inset, top + inset, right - inset, bottom - inset,
+                        radius - inset, radius - inset, rim);
+            }
         }
         super.dispatchDraw(canvas);
     }
 
     @Override protected void onDetachedFromWindow() {
+        removeCallbacks(edgeScroll);
         if (motion != null) motion.cancel();
-        if (bounceReset != null) bounceReset.cancel();
-        setTranslationX(0f);
-        setTranslationY(0f);
-        overscrollPx = 0f;
+        if (release != null) release.cancel();
+        tracking = dragging = false;
+        pressure = lift = 0;
         position = Math.max(0, selectedIndex);
         super.onDetachedFromWindow();
     }

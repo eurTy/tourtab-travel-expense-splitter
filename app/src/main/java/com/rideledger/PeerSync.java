@@ -106,7 +106,13 @@ final class PeerSync {
     }
 
     void start() {
-        if (running) return; running = true; epoch++; pending = true;
+        if (running) return;
+        if (store.seatReleased(team)) {
+            admissionFailure = new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
+            summary = admissionFailure.getMessage();
+            return;
+        }
+        running = true; epoch++; pending = true;
         enrolled = team == null || store.teamReady(team);
         initialHistory = false;
         lastProgress = 0;
@@ -355,6 +361,14 @@ final class PeerSync {
         return new TeamProtocol(store, team, Team.Identity.load(context), callbacks, () -> {
             admitted.run();
             onMain(generation, () -> {
+                if (store.seatReleased(team)) {
+                    enrolled = false;
+                    admissionFailure = new TeamProtocol.Admission(TeamProtocol.Admission.Reason.RELEASED);
+                    summary = admissionFailure.getMessage();
+                    stop();
+                    listener.changed(0);
+                    return;
+                }
                 if (!enrolled) syncNow();
                 else engine.rosterChanged();
                 notifyChange(0);

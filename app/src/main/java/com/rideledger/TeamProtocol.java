@@ -18,6 +18,8 @@ final class TeamProtocol {
         enum Reason {
             NAME_IN_USE("这个名字已登记在另一台设备"),
             TEAM_FULL("小队设备名额已满"),
+            RELEASED("本机席位已释放，请使用新设备加入"),
+            ORIGINAL_NAME_REQUIRED("已释放的席位仅限原名接管，请核对原登记名称"),
             OTHER("");
 
             final String message;
@@ -115,14 +117,16 @@ final class TeamProtocol {
         write(wire, trip, new JSONObject().put("kind", "proof").put("proof", local.sign(signedAs(proof, "initiator"))));
         LedgerStore.Trip session = trip.withKey(key(keys, remote, proof));
         JSONObject decision = read(wire, session, "admission");
+        applyAllocation(decision);
         if (decision.has("reason")) throw Admission.reported(decision.optString("reasonCode"), decision.getString("reason"));
         if (!store.teamReady(trip)) {
             JSONObject grant = decision.getJSONObject("grant");
             store.acceptSeat(trip, grant, local.deviceId, local.key, grant.getString("member"));
             enrolled.run();
         }
-        if (store.acceptRoster(trip, decision.optJSONArray("roster"))) enrolled.run();
         store.acceptSeat(trip, remote.grant, remote.device, remote.key, remote.member);
+        if (store.acceptRoster(trip, decision.optJSONArray("roster"))) enrolled.run();
+        guardSession(wire, remote);
         PeerProtocol.Result result = remote.journalCursor
                 ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(true)
                 : new PeerProtocol(store, local.deviceId, listener, trip, remote.device, session.secret).exchange(wire, true);
@@ -157,18 +161,23 @@ final class TeamProtocol {
         JSONObject decision = new JSONObject().put("kind", "admission");
         JSONObject grant = remote.grant;
         try {
+            applyAllocation(offer);
             if (grant == null) {
                 if (!trip.team.issuer.equals(local.deviceId)) throw new Admission("首次登记需与建队设备连通");
                 grant = store.enroll(trip, local, remote.device, remote.key, remote.member, remote.name);
                 decision.put("grant", grant);
+                if (store.allocation(trip) != null) enrolled.run();
             }
             store.acceptSeat(trip, grant, remote.device, remote.key, grant.getString("member"));
             if (store.acceptRoster(trip, offer.optJSONArray("roster"))) enrolled.run();
         } catch (Admission denied) {
+            // A released installation needs the issuer's signed update even on a rejected session.
+            if (denied.reason == Admission.Reason.RELEASED) decision.put("allocation", store.allocation(trip));
             write(wire, session, decision.put("reason", denied.getMessage()).put("reasonCode", denied.reason.name()));
             throw denied;
         }
-        if (trip.team.openSeats) decision.put("roster", store.teamSeats(trip.id));
+        attachRoster(decision);
+        guardSession(wire, remote);
         write(wire, session, decision);
         PeerProtocol.Result result = remote.journalCursor
                 ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(false)
@@ -176,6 +185,26 @@ final class TeamProtocol {
         result.callbackPort = remote.callbackPort;
         exchangeReceipts(wire, session, remote, result, false);
         return result;
+    }
+
+    private void applyAllocation(JSONObject message) throws Exception {
+        boolean changed = store.acceptAllocation(trip, message.optJSONObject("allocation"));
+        boolean released = store.seatReleased(trip);
+        if (changed && (released || store.teamReady(trip))) enrolled.run();
+        if (released) throw new Admission(Admission.Reason.RELEASED);
+    }
+
+    private void attachRoster(JSONObject message) throws Exception {
+        synchronized (store) {
+            JSONObject allocation = store.allocation(trip);
+            if (trip.team.openSeats || allocation != null) message.put("roster", store.teamSeats(trip.id));
+            if (allocation != null) message.put("allocation", allocation);
+        }
+    }
+
+    private void guardSession(PeerWire wire, Remote remote) throws Exception {
+        store.requireTeamSession(trip, remote.device);
+        wire.guard(() -> store.requireTeamSession(trip, remote.device));
     }
 
     private void exchangeReceipts(PeerWire wire, LedgerStore.Trip key, Remote remote,
@@ -191,6 +220,7 @@ final class TeamProtocol {
     }
 
     private JSONObject hello(String kind, KeyPair keys) throws Exception {
+        if (store.seatReleased(trip)) throw new Admission(Admission.Reason.RELEASED);
         JSONObject grant = store.seat(trip.id, local.deviceId);
         String member = grant == null ? trip.localPerson : grant.getString("member");
         JSONObject hello = new JSONObject().put("kind", kind).put("team", trip.team.fingerprint)
@@ -199,10 +229,8 @@ final class TeamProtocol {
                 .put("ephemeral", Team.encode(keys.getPublic().getEncoded()))
                 .put("grant", grant).put("journalCursor", 1).put("receipts", receiptPhotos ? 2 : 1);
         if (listenerPort > 0) hello.put("callbackPort", listenerPort);
-        if (trip.team.openSeats) {
-            if (grant == null) hello.put("name", trip.joinName);
-            else if ("offer".equals(kind)) hello.put("roster", store.teamSeats(trip.id));
-        }
+        if (trip.team.openSeats && grant == null) hello.put("name", trip.joinName);
+        if (grant != null && "offer".equals(kind)) attachRoster(hello);
         return hello;
     }
 

@@ -17,6 +17,9 @@ import java.util.List;
 final class PeerWire {
     static final int MAX_FRAME = 12_000_000;
     interface Progress { void moved(); }
+    interface Access { void check() throws Exception; }
+    private Access access;
+    void guard(Access check) { access = check; }
     private final InputStream in;
     private final OutputStream out;
     private final Progress progress;
@@ -33,7 +36,9 @@ final class PeerWire {
         int length = ((header[0] & 255) << 24) | ((header[1] & 255) << 16) |
                 ((header[2] & 255) << 8) | (header[3] & 255);
         if (length < 1 || length > maxBytes) throw new IllegalArgumentException("同步帧大小无效");
-        return exact(length);
+        byte[] data = exact(length);
+        if (access != null) access.check();
+        return data;
     }
     private byte[] exact(int count) throws Exception {
         byte[] bytes = new byte[count]; int offset = 0;
@@ -49,6 +54,7 @@ final class PeerWire {
         writeBytes(frame.toString().getBytes(StandardCharsets.UTF_8));
     }
     void writeBytes(byte[] data) throws Exception {
+        if (access != null) access.check();
         if (data.length == 0 || data.length > MAX_FRAME) throw new IllegalArgumentException("同步帧大小无效");
         DataOutputStream stream = new DataOutputStream(out);
         stream.writeInt(data.length); bytesWritten += 4; progress.moved();

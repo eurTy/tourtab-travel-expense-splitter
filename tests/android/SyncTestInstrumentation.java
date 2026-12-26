@@ -59,6 +59,10 @@ public final class SyncTestInstrumentation extends Instrumentation {
                                 "prepare".equals(arguments.getString("journalCrash"))));
             } else if (arguments.containsKey("keyboard")) {
                 checkKeyboard();
+            } else if (arguments.containsKey("selectors")) {
+                check("segmented controls", () -> runOnMainSync(() -> SelectionTrackChecks.run(getTargetContext())));
+                check("cash currency strip", () -> runOnMainSync(() -> PeerUiChecks.checkCashCurrencyStrip(getTargetContext())));
+                check("currency pager", () -> runOnMainSync(() -> CurrencyPagerChecks.run(getTargetContext())));
             } else if (arguments.containsKey("settlementShare")) {
                 check("settlement share exports a PNG through a read-only URI", () -> SettlementShareChecks.run(getTargetContext()));
             } else if (arguments.containsKey("bleRecovery")) {
@@ -111,6 +115,14 @@ public final class SyncTestInstrumentation extends Instrumentation {
         check("mid-trip: seat reindex, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
         check("member policy: effective AA across revisions, exports, currencies and restores", PolicyAccountingChecks::run);
         check("member settlement: repayments, FX, timeline, rounding and excess payment", MemberBalanceChecks::run);
+        check("spending charts: original currencies, supplies, mixed payments and missing quotes",
+                MemberBalanceChecks::checkOriginalCurrencyCharts);
+        check("ledger palettes: distinct roles, contrast and stable seat colors",
+                () -> LedgerPaletteChecks.run(getTargetContext()));
+        check("currency pager: CNY first, native amounts, resizing and accessible page changes",
+                () -> runOnMainSync(() -> CurrencyPagerChecks.run(getTargetContext())));
+        check("segmented controls: drag, edges, cancellation and vertical scrolling",
+                () -> runOnMainSync(() -> SelectionTrackChecks.run(getTargetContext())));
         check("form sheets: system and custom keyboard bounds", () -> SheetInsetsChecks.run(this));
         check("settlement share exports a PNG through a read-only URI", () -> SettlementShareChecks.run(getTargetContext()));
         String invite = fixture.getString("inviteA");

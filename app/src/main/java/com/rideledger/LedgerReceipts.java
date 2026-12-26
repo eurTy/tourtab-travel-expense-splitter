@@ -188,6 +188,11 @@ final class LedgerReceipts {
         synchronized (store) {
             SQLiteDatabase db = store.getWritableDatabase();
             if (entry.digest.isEmpty() || !entry.matches(get(db, tripId, entry.eventId))) return false;
+            // The organizer can release a phone while its final photo confirmation is in flight.
+            try (Cursor seat = db.rawQuery("SELECT 1 FROM team_seats WHERE trip_id=? AND device_id=?",
+                    new String[]{tripId, peer})) {
+                if (!seat.moveToFirst()) return false;
+            }
             ContentValues values = idValues(tripId, entry.eventId);
             values.put("peer", peer);
             return db.insertWithOnConflict("receipt_acks", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1;

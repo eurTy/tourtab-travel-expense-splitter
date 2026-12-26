@@ -6,14 +6,17 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -28,6 +31,8 @@ final class LedgerTotals {
         final long at;
         final Set<String> excluded;
         final String memberName, firstId;
+        // Each pair is [departure, return). An odd final entry is a departure still in effect.
+        final List<Long> pauses;
 
         MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
                      Set<String> excluded, String memberName) {
@@ -36,6 +41,11 @@ final class LedgerTotals {
 
         MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
                      Set<String> excluded, String memberName, String firstId) {
+            this(eventId, target, mode, effectiveAt, at, excluded, memberName, firstId, Collections.emptyList());
+        }
+
+        private MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
+                             Set<String> excluded, String memberName, String firstId, List<Long> pauses) {
             this.firstId = firstId;
             this.eventId = eventId;
             this.target = target;
@@ -44,10 +54,30 @@ final class LedgerTotals {
             this.at = at;
             this.excluded = Collections.unmodifiableSet(new HashSet<>(excluded));
             this.memberName = memberName == null ? "" : memberName;
+            this.pauses = Collections.unmodifiableList(new ArrayList<>(pauses));
         }
 
         boolean participates(Event expense) {
-            return inRange(expense, mode, effectiveAt, firstId) && !excluded.contains(expense.id);
+            return inRange(expense, mode, effectiveAt, firstId) && !excluded.contains(expense.id)
+                    && !pausedAt(expense.at);
+        }
+
+        boolean paused() { return pauses.size() % 2 == 1; }
+        int pauseCount() { return (pauses.size() + 1) / 2; }
+        long lastPauseAt() { return pauses.isEmpty() ? 0 : pauses.get(2 * (pauseCount() - 1)); }
+
+        boolean pausedAt(long at) {
+            int index = Collections.binarySearch(pauses, at);
+            int edgesThrough = index >= 0 ? index + 1 : -index - 1;
+            return edgesThrough % 2 == 1;
+        }
+
+        String pauseSummary() {
+            if (pauses.isEmpty()) return "";
+            String time = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                    .format(new Date(pauses.get(pauses.size() - 1)));
+            return paused() ? "自 " + time + " 起暂停共同分摊"
+                    : "于 " + time + " 恢复共同分摊，离队期间不补摊";
         }
 
         static boolean inRange(Event expense, String mode, long effectiveAt, String firstId) {
@@ -77,8 +107,16 @@ final class LedgerTotals {
                     if (!id.isEmpty()) excluded.add(id);
                 }
             }
+            List<Long> pauses = new ArrayList<>();
+            JSONArray boundaries = d.optJSONArray("pauses");
+            if (boundaries != null) {
+                for (int i = 0; i < boundaries.length(); i++) pauses.add(boundaries.optLong(i));
+            } else if (active.containsKey(target)) {
+                // A join-rule edit written by an earlier version cannot clear past absences.
+                pauses.addAll(active.get(target).pauses);
+            }
             active.put(target, new MemberPolicy(event.id, target, mode, effectiveAt, event.at,
-                    excluded, d.optString("memberName", ""), d.optString("firstId", "")));
+                    excluded, d.optString("memberName", ""), d.optString("firstId", ""), pauses));
         }
         return active;
     }
@@ -88,19 +126,19 @@ final class LedgerTotals {
         if (policies == null || policies.isEmpty() || !"expense".equals(event.kind)) return originalShares;
         if (!"shared".equals(event.data.optString("mode"))) return originalShares;
         if (!multiCurrency) {
-            return reSplitSingleObject(event, originalShares, policies);
+            return reSplitSingleObject(event, originalShares, policies, null);
         }
         JSONObject result = new JSONObject();
         Iterator<String> curs = originalShares.keys();
         while (curs.hasNext()) {
             String cur = curs.next();
-            result.put(cur, reSplitSingleObject(event, originalShares.getJSONObject(cur), policies));
+            result.put(cur, reSplitSingleObject(event, originalShares.getJSONObject(cur), policies, cur));
         }
         return result;
     }
 
     private static JSONObject reSplitSingleObject(Event event, JSONObject shares,
-                                                  Map<String, MemberPolicy> policies) throws JSONException {
+                                                  Map<String, MemberPolicy> policies, String currency) throws JSONException {
         List<String> allKeys = new ArrayList<>();
         long total = 0L;
         Iterator<String> keys = shares.keys();
@@ -119,7 +157,17 @@ final class LedgerTotals {
             MemberPolicy policy = policies.get(member);
             if (policy == null || policy.participates(event)) eligible.add(member);
         }
-        if (eligible.isEmpty() || eligible.size() == allKeys.size()) return shares;
+        if (eligible.isEmpty()) {
+            // A late expense or an edit to a previously personal record can predate every
+            // active member. Keep the payments in their original currencies without a debt.
+            JSONObject own = new JSONObject();
+            for (Map.Entry<String, ExpensePayments.Entry> payment : ExpensePayments.read(event.data).entries().entrySet()) {
+                ExpensePayments.Entry paid = payment.getValue();
+                if (currency == null || currency.equals(paid.currency)) own.put(payment.getKey(), paid.amount);
+            }
+            return own;
+        }
+        if (eligible.size() == allKeys.size()) return shares;
         return evenShares(total, eligible);
     }
 

@@ -9,8 +9,10 @@ import org.json.JSONObject;
 
 import java.math.BigInteger;
 import java.security.KeyPairGenerator;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -113,16 +115,107 @@ final class MemberBalanceChecks {
         rates.put("USD", "2");
         rates.put("EUR", "2");
         CurrencyConversion conversion = new CurrencyConversion("CNY", rates);
-        BigInteger chart = review.chartAmounts("CNY", conversion).get(ExpenseCategory.TRANSPORT);
         LedgerReport.Entry transport = report.sections.stream().filter(section -> "消费分类".equals(section.title))
                 .findFirst().get().entries.get(0);
-        require("交通".equals(transport.label) && BigInteger.ONE.equals(chart)
-                        && chart.equals(conversion.convertColumn(review.spentMinor).get("CNY"))
-                        && chart.equals(conversion.convertColumn(transport.amountColumns.get(0).values).get("CNY")),
+        require("交通".equals(transport.label)
+                        && BigInteger.ONE.equals(conversion.convertColumn(review.spentMinor).get("CNY"))
+                        && BigInteger.ONE.equals(conversion.convertColumn(transport.amountColumns.get(0).values).get("CNY")),
                 "cash fractions were rounded before grouping currencies into a single expense category");
-        require(BigInteger.ONE.equals(review.chartAmounts("EUR", null).get(ExpenseCategory.TRANSPORT)) &&
-                        BigInteger.ONE.equals(review.chartAmounts("USD", null).get(ExpenseCategory.TRANSPORT)),
+        require(review.chartAmounts("CNY").isEmpty()
+                        && BigInteger.ONE.equals(review.chartAmounts("EUR").get(ExpenseCategory.TRANSPORT))
+                        && BigInteger.ONE.equals(review.chartAmounts("USD").get(ExpenseCategory.TRANSPORT)),
                 "conversion changed category amounts in their original currencies");
+    }
+
+    static void checkOriginalCurrencyCharts() throws Exception {
+        Trip trip = trip("Lea", "Noah");
+        Event bus = shared(trip, 1, "CNY", 7400);
+        Event stay = shared(trip, 2, "CNY", 69400);
+        Event meal = shared(trip, 3, "CNY", 6900);
+        Event dollars = shared(trip, 4, "USD", 1000);
+        bus.data.put("note", "【交通】 大巴");
+        stay.data.put("note", "【住宿】");
+        meal.data.put("note", "【餐食】");
+        Event cash = new Event("cash", trip.id, "topup", 5, money("KWD", 5000).put("person", "m1"));
+        LedgerReview review = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(bus, stay, meal, dollars, cash)).totals());
+        Map<ExpenseCategory, BigInteger> yuan = review.chartAmounts("CNY");
+        require(yuan.size() == 3 && !yuan.containsKey(ExpenseCategory.OTHER)
+                        && "9%".equals(LedgerPercentages.labels(yuan, review.spentMinor.get("CNY")).get(ExpenseCategory.TRANSPORT))
+                        && BigInteger.valueOf(83700).equals(review.spentMinor.get("CNY"))
+                        && review.chartAmounts("USD").equals(Collections.singletonMap(ExpenseCategory.OTHER, BigInteger.valueOf(1000)))
+                        && review.chartAmounts("KWD").isEmpty(), "foreign payment or cash entered the CNY chart");
+        LedgerCurrencyRates.Config config = LedgerCurrencyRates.resolve(review.rates, review.spentMinor.keySet());
+        require(config.conversion != null && config.conversion.convertColumn(review.spentMinor).size() == 1,
+                "cash-only currency disabled the spending equivalent");
+
+        JSONObject payments = new JSONObject().put("m1", money("JPY", 452)).put("m2", money("KWD", 1250));
+        JSONObject shares = new JSONObject().put("JPY", trip.team.shares(452, "m1", false))
+                .put("KWD", trip.team.shares(1250, "m1", false));
+        Event water = new Event("water", trip.id, "expense", 6, money("JPY", 452).put("mode", "shared")
+                .put("payments", payments).put("shares", shares).put("note", "【补给】 饮用水"));
+        LedgerReview mixed = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(water, dollars, repayment(trip, "m2", "USD", 100))).totals());
+        require("452 JPY".equals(Money.format(mixed.chartAmounts("JPY").get(ExpenseCategory.SUPPLIES), "JPY"))
+                        && "1.250 KWD".equals(Money.format(mixed.chartAmounts("KWD").get(ExpenseCategory.SUPPLIES), "KWD"))
+                        && mixed.chartAmounts("USD").equals(review.chartAmounts("USD"))
+                        && LedgerCurrencyRates.resolve(mixed.rates, mixed.spentMinor.keySet()).conversion == null,
+                "mixed-payer supplies lost precision or were partially converted without a quote");
+        checkPercentages(trip);
+    }
+
+    private static void checkPercentages(Trip trip) throws Exception {
+        // A positive team total must not hide a negative balance or turn the other seat into 132%.
+        Event funds = new Event("funds", trip.id, "topup", 1, money("CNY", 13200).put("person", "m1"));
+        Event debit = new Event("debit", trip.id, "expense", 2, money("CNY", 3200).put("payer", "m2")
+                .put("mode", "personal").put("shares", trip.team.shares(3200, "m2", true)));
+        Event first = new Event("one", trip.id, "topup", 3, money("USD", 1000).put("person", "m1"));
+        Event second = new Event("two", trip.id, "topup", 4, money("USD", 600).put("person", "m2"));
+        LedgerReview cash = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(funds, debit, first, second)).totals());
+        require(cash.cashTotal.get("CNY").equals(BigInteger.valueOf(10000))
+                        && "-32.00 CNY".equals(Money.format(cash.balances.get(1).amounts.get("CNY"), "CNY"))
+                        && cash.cashPercentages("CNY").isEmpty(), "negative member cash became a misleading share");
+        require(new ArrayList<>(cash.cashPercentages("USD").values()).equals(Arrays.asList("63%", "37%")),
+                "currency-local remainder became 101% or another currency disabled this group");
+        LedgerReview deficit = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Collections.singletonList(debit)).totals());
+        require("-32.00 CNY".equals(Money.format(deficit.cashTotal.get("CNY"), "CNY"))
+                        && deficit.cashPercentages("CNY").isEmpty(), "team deficit was lost");
+
+        Map<Integer, BigInteger> parts = new LinkedHashMap<>();
+        parts.put(0, BigInteger.ZERO);
+        parts.put(1, BigInteger.ZERO);
+        require(LedgerPercentages.labels(parts, BigInteger.ZERO).isEmpty(), "undefined zero total");
+        parts.put(1, BigInteger.ONE);
+        require(new ArrayList<>(LedgerPercentages.labels(parts, BigInteger.ONE).values())
+                .equals(Arrays.asList("0%", "100%")), "zero seat received a share");
+        parts.put(0, BigInteger.ONE);
+        require(LedgerPercentages.labels(parts, BigInteger.ONE).isEmpty(), "FX member rounding inflated shares");
+        parts.put(1, BigInteger.valueOf(999));
+        require(new ArrayList<>(LedgerPercentages.labels(parts, BigInteger.valueOf(1000)).values())
+                .equals(Arrays.asList("<1%", ">99%")), "minor categories should not read as 0% or 100%");
+        BigInteger unit = BigInteger.TEN.pow(40);
+        parts.put(0, unit.multiply(BigInteger.valueOf(5)).subtract(BigInteger.ONE));
+        parts.put(1, unit.multiply(BigInteger.valueOf(3)).add(BigInteger.ONE));
+        require(new ArrayList<>(LedgerPercentages.labels(parts, unit.multiply(BigInteger.valueOf(8))).values())
+                .equals(Arrays.asList("62%", "38%")), "lost the one-unit difference in a large remainder");
+
+        Event bus = shared(trip, 5, "JPY", 1);
+        Event room = shared(trip, 6, "JPY", 1);
+        Event meal = shared(trip, 7, "JPY", 1);
+        bus.data.put("note", "【交通】");
+        room.data.put("note", "【住宿】");
+        meal.data.put("note", "【餐食】");
+        LedgerStore.Snapshot snapshot = new LedgerStore.Snapshot(trip, Arrays.asList(bus, room, meal));
+        LedgerReview review = new LedgerReview(trip, snapshot.totals());
+        BigInteger total = review.spentMinor.get("JPY");
+        Map<ExpenseCategory, String> ring = LedgerPercentages.labels(review.chartAmounts("JPY"), total);
+        require(new ArrayList<>(ring.values()).equals(Arrays.asList("34%", "33%", "33%")), "thirds rounded to 99%");
+        LedgerReport.Section categories = LedgerReport.from(snapshot).sections.stream()
+                .filter(s -> "消费分类".equals(s.title)).findFirst().get();
+        Map<String, String> report = LedgerPercentages.labels(TripReportView.ratioAmounts(categories, "JPY"), total);
+        ring.forEach((category, value) -> require(value.equals(report.get(category.label)), "ring and report differ"));
     }
 
     private static Trip trip(String... names) throws Exception {

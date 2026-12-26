@@ -104,10 +104,13 @@ final class MidTripJoinSheet {
         }
 
         // Reversed timeline progress: 0 = "现在" (left, 0 historical), totalCount = earliest expense (right, all historical).
-        java.util.function.Predicate<LedgerStore.Event> within = e ->
+        java.util.function.Predicate<LedgerStore.Event> afterStart = e ->
                 LedgerTotals.MemberPolicy.inRange(e, MODES[modeIndex[0]], effectiveAt[0], firstId[0]);
+        java.util.function.Predicate<LedgerStore.Event> within = e ->
+                afterStart.test(e) && (currentPolicy == null || !currentPolicy.pausedAt(e.at));
+        // A pause excludes rows, but does not move the timeline's starting point.
         int initialProgress = 0;
-        for (LedgerStore.Event expense : sharedExpenses) if (within.test(expense)) initialProgress++;
+        for (LedgerStore.Event expense : sharedExpenses) if (afterStart.test(expense)) initialProgress++;
         // The target's included share depends only on the other seats. Calculate it once
         // with the same per-currency remainder rules as the ledger, even for 1 JPY.
         Map<String, LedgerTotals.MemberPolicy> others = new java.util.HashMap<>(existingPolicies);

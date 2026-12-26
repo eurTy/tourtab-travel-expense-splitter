@@ -118,6 +118,10 @@ public final class TeamSetupActivity extends LedgerActivity {
         SyncBackground.foregroundEntered(this);
         started = true;
         LedgerStore.Trip current = trip();
+        if (store.seatReleased(current)) {
+            refresh();
+            return;
+        }
         if (!JOIN.equals(mode) || current == null || store.teamReady(current) ||
                 (joinFailure == null && SystemClock.elapsedRealtime() - startedAt < TeamJoiner.WAIT_MILLIS))
             transport.select(current);
@@ -209,6 +213,8 @@ public final class TeamSetupActivity extends LedgerActivity {
             showTeamSize();
             if (!pastPeers.isEmpty()) addHistoricalPeersPicker(pastPeers);
             status = text(body, "", LedgerStyle.LABEL, style.muted);
+            clearStatusOnEdit(title);
+            clearStatusOnEdit(name);
             button(body, "生成邀请", LedgerStyle.Action.PRIMARY, () -> {
                 try {
                     LedgerStore.Trip created = creator.create(value(title), value(name), expected.getProgress());
@@ -383,6 +389,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             identity.setOrientation(LinearLayout.VERTICAL);
             body.addView(identity);
             status = text(body, "", LedgerStyle.LABEL, style.muted);
+            clearStatusOnEdit(manual);
             if (invitation != null) readInvite(invitation);
         } else {
             tripLabels(body, current);
@@ -427,6 +434,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             seat = null;
             if (preview.team.openSeats) {
                 name = input(identity, "本人名称", 30);
+                clearStatusOnEdit(name);
                 nameConflict = text(identity, "", LedgerStyle.LABEL, style.warning);
                 nameConflict.setVisibility(View.GONE);
                 name.addTextChangedListener(new TextWatcher() {
@@ -443,6 +451,7 @@ public final class TeamSetupActivity extends LedgerActivity {
                 String[] names = new String[preview.people() - 1];
                 for (int i = 0; i < names.length; i++) names[i] = preview.nameOf(preview.member(i + 1));
                 seat = choices(identity, names);
+                seat.setOnCheckedChangeListener((group, id) -> updateText(status, ""));
             }
             button(identity, "确认并加入", LedgerStyle.Action.PRIMARY, this::submitJoin);
             updateText(status, "");
@@ -484,7 +493,7 @@ public final class TeamSetupActivity extends LedgerActivity {
     }
 
     private void tripLabels(LinearLayout parent, LedgerStore.Trip current) {
-        text(parent, "旅行名称 · " + current.name, LedgerStyle.SECTION_TITLE, style.title)
+        text(parent, current.name, LedgerStyle.SECTION_TITLE, style.title)
                 .setTypeface(LedgerStyle.MEDIUM);
         text(parent, "组织者 · " + current.nameOf(current.member(0)), LedgerStyle.LABEL, style.muted);
     }
@@ -495,6 +504,14 @@ public final class TeamSetupActivity extends LedgerActivity {
         LedgerStore.Trip current = trip();
         if (current == null) return;
         long now = SystemClock.elapsedRealtime();
+        if (store.seatReleased(current)) {
+            transport.stop();
+            if (textInviteDialog != null) textInviteDialog.dismiss();
+            body.removeAllViews();
+            text(body, current.name, LedgerStyle.SECTION_TITLE, style.title);
+            status = text(body, "本机席位已释放，请在新设备上加入", LedgerStyle.BODY, style.muted);
+            return;
+        }
         if (JOIN.equals(mode)) {
             boolean enrolled = store.teamReady(current);
             TeamProtocol.Admission failure = transport.admissionFailure();
@@ -503,10 +520,12 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (!enrolled && transport.nearby != null && (expired || joinFailure != null)) transport.stop();
             updateText(status, joiner.status(current, joinFailure == null ? "" : joinFailure.getMessage(), now - startedAt));
             boolean full = !enrolled && joinFailure != null && joinFailure.reason == TeamProtocol.Admission.Reason.TEAM_FULL;
+            boolean originalRequired = joinFailure != null &&
+                    joinFailure.reason == TeamProtocol.Admission.Reason.ORIGINAL_NAME_REQUIRED;
             boolean nameUsed = !enrolled && changeName != null && joinFailure != null &&
-                    joinFailure.reason == TeamProtocol.Admission.Reason.NAME_IN_USE;
-            String help = full ? "重装后需重新登记，可请组织者发来新小队邀请" :
-                    nameUsed ? "有空位时可换名，以新成员身份加入" : "";
+                    (originalRequired || joinFailure.reason == TeamProtocol.Admission.Reason.NAME_IN_USE);
+            String help = full ? "换机或重装后，请组织者释放原席位，再用原名加入" :
+                    nameUsed && !originalRequired ? "有空位时可换名，以新成员身份加入" : "";
             updateText(joinHelp, help);
             joinHelp.setVisibility(help.isEmpty() ? View.GONE : View.VISIBLE);
             retry.setVisibility(!enrolled && !full && !nameUsed && (expired || joinFailure != null) ? View.VISIBLE : View.GONE);
@@ -532,12 +551,11 @@ public final class TeamSetupActivity extends LedgerActivity {
         try {
             List<String> members = creator.roster(current);
             updateText(count, "已加入 " + members.size() + " / " + current.people() + " 人");
-            updateText(roster, String.join("\n", members.stream().map(member -> member + " · 已加入")
-                    .toArray(String[]::new)));
+            updateText(roster, String.join("\n", members));
             boolean complete = members.size() == current.people();
             ready.setVisibility(complete ? View.VISIBLE : View.GONE);
-            updateText(status, complete ? "小队已就绪，可开始记账" : now - startedAt >= TeamJoiner.WAIT_MILLIS ?
-                    "等待队友加入中，可分享二维码或令牌" : "正在等待队友登记");
+            updateText(status, complete ? "小队已就绪" : now - startedAt >= TeamJoiner.WAIT_MILLIS ?
+                    "可分享二维码或令牌" : "正在等待队友登记");
             if (!complete && now - startedAt < TeamJoiner.WAIT_MILLIS)
                 refreshAt(startedAt + TeamJoiner.WAIT_MILLIS);
         } catch (Exception error) { inline(error); }
@@ -623,6 +641,17 @@ public final class TeamSetupActivity extends LedgerActivity {
         FormInput.done(field);
         parent.addView(field, new LinearLayout.LayoutParams(-1, -2));
         return field;
+    }
+
+    private void clearStatusOnEdit(EditText field) {
+        TextView feedback = status;
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (feedback.length() != 0) updateText(feedback, "");
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
     }
 
     private void updateText(TextView view, String text) {

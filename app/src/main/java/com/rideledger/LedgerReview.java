@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,10 +19,12 @@ final class LedgerReview {
     static final String CASH_FILTER = "cash", CASH_LABEL = "现金入账";
 
     static final class Balance {
+        final int seatIndex;
         final String name;
         final Map<String, BigInteger> amounts;
 
-        Balance(String name, Map<String, BigInteger> amounts) {
+        Balance(int seatIndex, String name, Map<String, BigInteger> amounts) {
+            this.seatIndex = seatIndex;
             this.name = name;
             this.amounts = Collections.unmodifiableMap(amounts);
         }
@@ -57,7 +60,6 @@ final class LedgerReview {
     }
 
     final TripRates rates;
-    final String spending;
     final LedgerSettlement settlementAmounts;
     final List<LedgerSettlement.Debt> settlement;
     final boolean hasSpending, incomplete, financialConflict;
@@ -75,8 +77,6 @@ final class LedgerReview {
 
     LedgerReview(LedgerStore.Trip trip, LedgerStore.Summary summary, List<LedgerReceipts.Entry> receipts) {
         rates = summary.rates;
-        hasSpending = !summary.spent.isEmpty();
-        spending = hasSpending ? formatBalances(summary.spent) : "暂无支出";
         settlementAmounts = new LedgerSettlement(trip, summary);
         settlement = settlementAmounts.byCurrency();
         incomplete = summary.incomplete;
@@ -94,7 +94,7 @@ final class LedgerReview {
                 amounts.put(code, value);
                 totalByCurrency.merge(code, value, BigInteger::add);
             });
-            balanceRows.add(new Balance(name, amounts));
+            balanceRows.add(new Balance(i, name, amounts));
         }
         cashTotal = Collections.unmodifiableMap(totalByCurrency);
         balances = Collections.unmodifiableList(balanceRows);
@@ -123,6 +123,7 @@ final class LedgerReview {
         for (Map<String, BigInteger> amounts : categories.values())
             amounts.forEach((code, amount) -> spent.merge(code, amount, BigInteger::add));
         spentMinor = Collections.unmodifiableMap(spent);
+        hasSpending = !spentMinor.isEmpty();
         categories.replaceAll((category, amounts) -> Collections.unmodifiableMap(amounts));
         categoryTotals = Collections.unmodifiableMap(categories);
         financialConflict = conflicts;
@@ -130,21 +131,21 @@ final class LedgerReview {
         pendingReceipts = pendingImages;
     }
 
-    // Round once per category after adding the exact contributions in every original currency.
-    Map<ExpenseCategory, BigInteger> chartAmounts(String currency, CurrencyConversion conversion) {
+    // Only actual payments in this currency belong in its ring, even when quotes exist.
+    Map<ExpenseCategory, BigInteger> chartAmounts(String currency) {
         Map<ExpenseCategory, BigInteger> values = new EnumMap<>(ExpenseCategory.class);
         categoryTotals.forEach((category, amounts) -> {
-            Map<String, BigInteger> displayed = conversion == null ? amounts : conversion.convertColumn(amounts);
-            if (displayed.containsKey(currency)) values.put(category, displayed.get(currency));
+            BigInteger value = amounts.get(currency);
+            if (value != null && value.signum() > 0) values.put(category, value);
         });
         return values;
     }
 
-    private static String formatBalances(Map<String, Long> balances) {
-        List<String> parts = new ArrayList<>();
-        for (Map.Entry<String, Long> entry : new TreeMap<>(balances).entrySet())
-            parts.add(Money.format(entry.getValue(), entry.getKey()));
-        return String.join("、", parts);
+    Map<Balance, String> cashPercentages(String currency) {
+        Map<Balance, BigInteger> parts = new LinkedHashMap<>();
+        for (Balance balance : balances)
+            parts.put(balance, balance.amounts.getOrDefault(currency, BigInteger.ZERO));
+        return LedgerPercentages.labels(parts, cashTotal.getOrDefault(currency, BigInteger.ZERO));
     }
 
     static Row withFields(LedgerStore.Trip trip, Row source, JSONObject fields) {

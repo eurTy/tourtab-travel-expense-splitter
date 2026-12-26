@@ -141,7 +141,7 @@ final class PeerUiChecks {
                 LedgerStore.Summary originalCash = store.summary(trip.id);
                 require(originalCash.teamCash.get("m1").get("CNY") == -101L &&
                                 originalCash.teamCash.get("m2").get("USD") == -500L,
-                        "displaying a zero balance changed the original signed ledger amounts");
+                        "review changed the original signed ledger amounts");
                 instrumentation.runOnMainSync(() -> {
                     View review = activity.getWindow().getDecorView();
                     require(text(review, "2 笔") != null, "synced record was not visible");
@@ -156,9 +156,24 @@ final class PeerUiChecks {
                     for (String title : new String[]{"总支出", "现金余额", "旅行记录"}) {
                         ViewGroup card = reviewSection(review, title);
                         require(sections.add(card), "review sections are not visually separated");
+                        if ("总支出".equals(title)) {
+                            require(containsText(card, "折合") && description(card, "CNY 分类分布，合计 1.01 CNY") != null,
+                                    "review confused original and converted spending");
+                            CurrencyPager pager = (CurrencyPager) description(card, "支出统计币种");
+                            require(pager != null && "CNY".equals(pager.selectedCode())
+                                            && text(card, "CNY") == null && !containsText(card, "分类分布"),
+                                    "spending chart added a redundant selector or caption");
+                            pager.selectCode("USD");
+                            require(description(card, "USD 分类分布，合计 5.00 USD") != null
+                                            && description(card, "未分类 100%，5.00 USD") != null,
+                                    "currency switch did not replace both the donut and legend");
+                            pager.selectCode("CNY");
+                            require(description(card, "未分类 100%，1.01 CNY") != null,
+                                    "switching back kept a foreign currency in the chart");
+                        }
                         if ("现金余额".equals(title)) {
-                            checkCashBalanceGroups(card, "USD", "0.00", "0.00", "0.00");
-                            checkCashBalanceGroups(card, "CNY", "0.00", "0.00", "0.00");
+                            checkCashBalanceGroups(card, "USD", "-5.00", "0.00", "-5.00", null, null);
+                            checkCashBalanceGroups(card, "CNY", "-1.01", "-1.01", "0.00", null, null);
                         }
                     }
                     for (String filter : new String[]{"全部", "支出", "入账", "换汇"}) {
@@ -180,7 +195,7 @@ final class PeerUiChecks {
                     require(text(root, "现金管理") == null && text(root, "成员还款") == null &&
                             countText(root, "换汇") == 1 && description(root, "换汇") == null,
                             "cash actions still appeared in review");
-                    checkCashBalanceGroups(reviewSection(root, "现金余额"), "USD", "7.50", "0.00", "7.50");
+                    checkCashBalanceGroups(reviewSection(root, "现金余额"), "USD", "7.50", "0.00", "7.50", "0%", "100%");
                     View history = reviewSection(root, "旅行记录");
                     require(text(history, "入账").performClick(), "cash history filter was missing");
                     require(text(history, "2 / 4 笔") != null && recordContaining(history, "现金入账 +10.00 USD") != null &&
@@ -531,6 +546,12 @@ final class PeerUiChecks {
         history.remember(isolated, "   ");
         require(history.options(isolated).equals(Arrays.asList("备注3", "备注6", "备注5", "备注4", "备注2")),
                 "recent note limit, order, or deduplication failed");
+        history.remember(isolated, "【补给】");
+        require(history.options(isolated).size() == 5 && !history.options(isolated).contains("【补给】") &&
+                        ExpenseCategory.fromNote("【补给】") == ExpenseCategory.SUPPLIES &&
+                        "补给".equals(ExpenseCategory.visibleNote("【补给】")) &&
+                        ExpenseCategory.fromNote("途中补给") == ExpenseCategory.OTHER,
+                "category-only notes or untagged supplies notes were misclassified");
         android.content.SharedPreferences.Editor clear = prefs.edit();
         history.clear(clear, isolated);
         clear.apply();
@@ -542,11 +563,15 @@ final class PeerUiChecks {
             prefs.edit().putString("last_trip", trip.id).putBoolean(MainActivity.STARTUP_PERMISSIONS_REQUESTED, true).commit();
             Intent launch = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity entry = instrumentation.startActivitySync(launch);
-            String note = "骑行午餐";
+            String note = "矿泉水";
+            String tagged = "【补给】 矿泉水";
             try {
                 instrumentation.runOnMainSync(() -> {
                     View root = entry.getWindow().getDecorView();
                     labeledInput(root, "备注（可选）").setText(note);
+                    View supplies = description(root, "分类快捷选择，补给");
+                    require(supplies != null && !supplies.isSelected() && supplies.performClick() &&
+                            supplies.isSelected(), "supplies shortcut was missing or not selectable");
                     require(history.options(trip.id).isEmpty(), "unsaved input entered note history");
                     amount(root).setText("18");
                     require(text(root, "保存").performClick(), "quick save was missing");
@@ -554,8 +579,8 @@ final class PeerUiChecks {
                 long deadline = SystemClock.elapsedRealtime() + 5000;
                 while (history.options(trip.id).isEmpty() && SystemClock.elapsedRealtime() < deadline)
                     SystemClock.sleep(40);
-                require(history.options(trip.id).equals(Arrays.asList(note)) &&
-                        note.equals(store.events(trip.id).get(0).data.getString("note")), "saved note was not remembered");
+                require(history.options(trip.id).equals(Arrays.asList(tagged)) &&
+                        tagged.equals(store.events(trip.id).get(0).data.getString("note")), "saved note was not remembered");
             } finally {
                 instrumentation.runOnMainSync(entry::finish);
                 instrumentation.waitForIdleSync();
@@ -571,9 +596,10 @@ final class PeerUiChecks {
                 });
                 instrumentation.waitForIdleSync();
                 instrumentation.runOnMainSync(() -> {
-                    View popup = windowWithText(note);
+                    String visible = "补给 · " + note;
+                    View popup = windowWithText(visible);
                     require(popup != null, "reopened app did not show saved note");
-                    View row = text(popup, note);
+                    View row = text(popup, visible);
                     while (!(row.getParent() instanceof android.widget.ListView)) row = (View) row.getParent();
                     android.widget.ListView list = (android.widget.ListView) row.getParent();
                     int position = list.getPositionForView(row);
@@ -584,6 +610,9 @@ final class PeerUiChecks {
                     field.append("补充");
                     require((note + "补充").contentEquals(field.getText()), "selected note was no longer editable");
                     View root = reopened.getWindow().getDecorView();
+                    View supplies = description(root, "分类快捷选择，补给");
+                    require(supplies != null && supplies.isSelected() && supplies.performClick() && !supplies.isSelected(),
+                            "supplies category did not restore or toggle off");
                     View lodging = description(root, "分类快捷选择，住宿");
                     View transit = description(root, "分类快捷选择，交通");
                     require(lodging != null && transit != null && description(root, "分类快捷选择，餐食") != null &&
@@ -595,7 +624,7 @@ final class PeerUiChecks {
                     require(transit.performClick() && transit.isSelected() && !lodging.isSelected() &&
                             transit.performClick() && !transit.isSelected(), "category selection did not replace or clear");
                 });
-                require(store.events(trip.id).size() == 1 && history.options(trip.id).equals(Arrays.asList(note)),
+                require(store.events(trip.id).size() == 1 && history.options(trip.id).equals(Arrays.asList(tagged)),
                         "using a suggestion changed the ledger or history before save");
             } finally {
                 instrumentation.runOnMainSync(reopened::finish);
@@ -636,10 +665,45 @@ final class PeerUiChecks {
                     openTripReport(activity, trip.name);
                 });
                 waitForDialog(instrumentation, "旅行统计报告", dialog ->
-                                text(dialog, "含待同步账目 · 按本机当前记录统计") != null &&
+                                text(dialog, "含待同步账目") != null &&
                                 text(dialog, "2 笔") != null && text(dialog, "导出数据") != null &&
+                                text(dialog, "原币") != null && text(dialog, "原币").getWidth() > 0 &&
                                 text(dialog, "消费分类") != null && text(dialog, "尚有账目待同步") == null,
                         "the pending report failed to display the current local snapshot and its scope");
+                instrumentation.runOnMainSync(() -> {
+                    View dialog = windowWithText("旅行统计报告");
+                    CurrencyPager pager = (CurrencyPager) description(dialog, "支出统计币种");
+                    require(pager != null && "CNY".equals(pager.selectedCode()) &&
+                                    countText(pager, "共 36.50 CNY") == 2 && text(pager, "餐食") != null &&
+                                    text(pager, "交通") == null,
+                            "first report page must show both CNY-only denominators");
+                    pager.selectCode("JPY");
+                    require("JPY".equals(pager.selectedCode()) && countText(pager, "共 200 JPY") == 2 &&
+                                    text(pager, "交通") != null && text(pager, "餐食") == null,
+                            "report JPY ratios mixed currencies or used two decimal places");
+                    TextView original = text(dialog, "原币"), converted = text(dialog, "折算");
+                    require(original.getParent() instanceof SelectionTrack && converted.isSelected(),
+                            "member currency choices must be a draggable track");
+                    SelectionTrack modes = (SelectionTrack) original.getParent();
+                    for (int end : new int[]{MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP}) {
+                        long down = SystemClock.uptimeMillis();
+                        touchCurrency(modes, down, MotionEvent.ACTION_DOWN, "折算");
+                        touchCurrency(modes, down, MotionEvent.ACTION_MOVE, "原币");
+                        touchCurrency(modes, down, MotionEvent.ACTION_MOVE, "原币");
+                        require(converted.isSelected() && description(dialog, "一键分享结算 · 折算 CNY") != null,
+                                "preview changed the settlement before release");
+                        touchCurrency(modes, down, end, "原币");
+                        if (end == MotionEvent.ACTION_CANCEL)
+                            require(converted.isSelected() && !original.isSelected(), "cancel committed member mode");
+                    }
+                    require(original.isSelected() && description(dialog, "一键分享结算 · 原币") != null &&
+                                    description(dialog, "支出统计币种") == pager && "JPY".equals(pager.selectedCode()) &&
+                                    countText(dialog, "共 200 JPY") == 2,
+                            "original settlement share disagreed with member mode or recreated the expense pager");
+                    require(converted.performClick() && converted.isSelected() &&
+                                    description(dialog, "一键分享结算 · 折算 CNY") != null,
+                            "tap after member currency drag did not restore converted settlement");
+                });
                 clickWindow(instrumentation, "旅行统计报告", "返回");
 
                 PeerSync sync = transport(activity).nearby;
@@ -1317,7 +1381,7 @@ final class PeerUiChecks {
         return (ViewGroup) card;
     }
 
-    private static void checkCashCurrencyStrip(Activity activity) {
+    static void checkCashCurrencyStrip(android.content.Context activity) {
         LedgerStyle style = new LedgerStyle(activity);
         List<String> codes = Arrays.asList("CNY", "USD", "EUR", "JPY", "GBP", "THB");
         for (int count : new int[]{2, 5, 6}) {
@@ -1334,7 +1398,39 @@ final class PeerUiChecks {
                 require(text(strip, codes.get(i)).getWidth() == slot, "unequal cash currency tabs for " + count + " currencies");
             strip.scrollTo(width, 0);
             require(strip.getScrollX() == (count > 5 ? slot : 0), "unexpected cash currency scroll range for " + count);
-            if (count < 6) continue;
+            if (count < 6) {
+                TextView first = text(strip, "CNY"), second = text(strip, "USD");
+                long down = SystemClock.uptimeMillis();
+                touchCurrency(strip, down, MotionEvent.ACTION_DOWN, "CNY");
+                touchCurrency(strip, down, MotionEvent.ACTION_MOVE, "USD");
+                require(second.getCurrentTextColor() == style.primary && first.isSelected() && changes.isEmpty(),
+                        "cash currency moved before release with " + count + " tabs");
+                touchCurrency(strip, down, MotionEvent.ACTION_UP, "CNY");
+                require(first.isSelected() && first.getCurrentTextColor() == style.primary && changes.isEmpty(),
+                        "release back on the original currency committed a stale preview");
+
+                down = SystemClock.uptimeMillis();
+                touchCurrency(strip, down, MotionEvent.ACTION_DOWN, "CNY");
+                touchCurrency(strip, down, MotionEvent.ACTION_MOVE, "USD");
+                second.setEnabled(false);
+                touchCurrency(strip, down, MotionEvent.ACTION_UP, "USD");
+                require(first.isSelected() && !second.isSelected() && first.getCurrentTextColor() == style.primary
+                                && changes.isEmpty(), "disabled currency did not restore the previous selection");
+                second.setEnabled(true);
+
+                // Catch touches on the rounded inset just outside the first tab's own bounds.
+                down = SystemClock.uptimeMillis();
+                for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+                    float x = strip.getPaddingLeft() / 2f + (action == MotionEvent.ACTION_DOWN ? 0 : slot);
+                    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                            x, strip.getHeight() / 2f, 0);
+                    try { strip.dispatchTouchEvent(event); }
+                    finally { event.recycle(); }
+                }
+                require(second.isSelected() && changes.equals(Arrays.asList("USD")),
+                        "cash thumb inset did not allow a single-step drag with " + count + " tabs");
+                continue;
+            }
             strip.scrollTo(0, 0);
             for (int end : new int[]{MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP}) {
                 long down = SystemClock.uptimeMillis();
@@ -1342,7 +1438,8 @@ final class PeerUiChecks {
                 touchCurrency(strip, down, MotionEvent.ACTION_MOVE, "USD");
                 touchCurrency(strip, down, MotionEvent.ACTION_MOVE, "JPY");
                 require(changes.isEmpty() && text(strip, "CNY").isSelected() &&
-                        text(strip, "JPY").getCurrentTextColor() == style.primary, "currency drag did not preview independently");
+                        text(strip, "JPY").getCurrentTextColor() == style.primary,
+                        "currency drag did not preview independently, end action " + end + ", scroll " + strip.getScrollX());
                 touchCurrency(strip, down, end, "JPY");
                 if (end == MotionEvent.ACTION_CANCEL)
                     require(changes.isEmpty() && text(strip, "CNY").isSelected() &&
@@ -1355,7 +1452,7 @@ final class PeerUiChecks {
         }
     }
 
-    private static void touchCurrency(CashCurrencyStrip strip, long down, int action, String code) {
+    private static void touchCurrency(ViewGroup strip, long down, int action, String code) {
         TextView tab = text(strip, code);
         Rect bounds = new Rect();
         tab.getDrawingRect(bounds);
@@ -1366,7 +1463,8 @@ final class PeerUiChecks {
     }
 
     private static void checkCashBalanceGroups(ViewGroup card, String currency, String teamAmount,
-                                              String localAmount, String teammateAmount) {
+                                               String localAmount, String teammateAmount,
+                                               String localShare, String teammateShare) {
         TextView tab = text(card, currency);
         require(tab != null && tab.performClick(), "cash balance currency tab missing: " + currency);
         TextView total = text(card, "全队总计"), local = text(card, "骑手甲（我）"), teammate = text(card, "骑手乙");
@@ -1380,6 +1478,26 @@ final class PeerUiChecks {
         require(text(totalRow, teamAmount + " " + currency) != null && text(localRow, localAmount + " " + currency) != null &&
                         text(teammateRow, teammateAmount + " " + currency) != null,
                 "cash balances did not track the selected currency: " + currency);
+        if (localShare == null && teammateShare == null) {
+            require(!containsText(rows, "%") && countViews(rows, LedgerCharts.StackedBalanceBar.class) == 0
+                            && countViews(rows, LedgerCharts.RatioBar.class) == 0,
+                    "signed cash displayed misleading percentages or bars: " + currency);
+        } else {
+            require(text(localRow, "  " + localShare) != null && text(teammateRow, "  " + teammateShare) != null
+                            && countViews(rows, LedgerCharts.StackedBalanceBar.class) == 1
+                            && countViews(localRow, LedgerCharts.RatioBar.class) == 1
+                            && countViews(teammateRow, LedgerCharts.RatioBar.class) == 1,
+                    "valid shares were not restored after a deposit: " + currency);
+        }
+    }
+
+    private static int countViews(View view, Class<? extends View> type) {
+        int count = type.isInstance(view) ? 1 : 0;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) count += countViews(group.getChildAt(i), type);
+        }
+        return count;
     }
 
     private static View memberBlock(ViewGroup rows, View name) {
@@ -1636,7 +1754,7 @@ final class PeerUiChecks {
                 require(text(root, "2 人") != null, "slider did not update the displayed count");
                 require(text(root, "生成邀请").performClick(), "could not create an open team");
                 root = page.getWindow().getDecorView();
-                require(text(root, "已加入 1 / 2 人") != null && text(root, "组织者甲 · 已加入") != null,
+                require(text(root, "已加入 1 / 2 人") != null && text(root, "组织者甲") != null,
                         "organizer membership count is not shown inline");
                 require(text(root, "令牌") != null && !hasVisibleCode(root), "token should be behind its button");
                 require(text(root, "小队人数") == null && text(root, "保存中转地址") == null,
@@ -1676,9 +1794,12 @@ final class PeerUiChecks {
                     require(token.getHint() == null && token.isShown(), "expanded token field should be visible and have no hint");
                     token.setText(code.substring(0, 3) + " \n" + code.substring(3));
                     text(root, "读取令牌").performClick();
-                    require(text(root, "旅行名称 · 同行测试") != null && text(root, "组织者 · 组织者乙") != null,
+                    require(text(root, "同行测试") != null && text(root, "组织者 · 组织者乙") != null,
                             "join details not shown inline");
+                    text(root, "确认并加入").performClick();
+                    require(text(root, "请填写成员名称（最多 30 字）") != null, "missing empty name validation");
                     input(root, "本人名称").setText("组织者乙");
+                    require(text(root, "请填写成员名称（最多 30 字）") == null, "stale error after editing name");
                     require(text(root, "请使用与组织者不同的名字") != null, "known name collision was not shown before submit");
                     input(root, "本人名称").setText("自由命名");
                     text(root, "确认并加入").performClick();

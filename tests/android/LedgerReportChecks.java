@@ -56,6 +56,39 @@ final class LedgerReportChecks {
         LedgerCsv.write(csv, snapshot);
         require(csv.toString().split("\r\n").length == 2 && csv.toString().contains("60.00 CNY + 20.00 USD"),
                 "CSV must keep both currencies on the same expense row");
+        require(LedgerRules.validEvent(trip, event(trip, "reordered", "expense", at,
+                        new JSONObject(data.toString()).put("currency", "USD").put("amount", 2000))),
+                "currency header must not depend on JSON payer order");
+        require(!LedgerRules.validEvent(trip, event(trip, "wrong", "expense", at,
+                        new JSONObject(data.toString()).put("currency", "USD"))),
+                "mixed currency header used a different currency's minor units");
+        JSONObject foreign = money("CNY", 6000).put("mode", "shared")
+                .put("payments", new JSONObject().put("m1", money("USD", 2000)).put("m2", money("USD", 4000)))
+                .put("shares", team.shares(6000, "m1", false));
+        require(!LedgerRules.validEvent(trip, event(trip, "mismatch", "expense", at, foreign)),
+                "USD cash payments accepted as a CNY expense and CNY shares");
+
+        LedgerStore.Event extra = event(trip, "extra", "expense", at + 1,
+                expense("m2", "USD", 1000, "personal", "", team.shares(1000, "m2", true)));
+        LedgerStore.Event cash = event(trip, "cash", "topup", at + 2,
+                money("KWD", 1234).put("person", "m1"));
+        LedgerReport expanded = LedgerReport.from(new LedgerStore.Snapshot(trip,
+                Arrays.asList(event(trip, "lunch", "expense", at, data), extra, cash)));
+        require(expanded.spentMinor.size() == 2 && !expanded.spentMinor.containsKey("KWD")
+                        && LedgerCurrencyRates.resolve(TripRates.EMPTY, expanded.spentMinor.keySet()).conversion != null,
+                "cash-only currency leaked into the expense chart or disabled its quote");
+        for (LedgerReport.Section section : expanded.sections) {
+            boolean category = "消费分类".equals(section.title);
+            if (!category && !"支出类型".equals(section.title)) continue;
+            String mixed = category ? "餐食" : "共同支出";
+            Map<String, BigInteger> cny = TripReportView.ratioAmounts(section, "CNY");
+            Map<String, BigInteger> usd = TripReportView.ratioAmounts(section, "USD");
+            require(cny.equals(Collections.singletonMap(mixed, BigInteger.valueOf(6000)))
+                            && usd.size() == 2 && BigInteger.valueOf(2000).equals(usd.get(mixed))
+                            && BigInteger.valueOf(1000).equals(usd.get(category ? "未分类" : "个人支出"))
+                            && TripReportView.ratioAmounts(section, "KWD").isEmpty(),
+                    "report ratio leaked a foreign currency into " + section.title);
+        }
     }
 
     private static void convertedAmounts() {

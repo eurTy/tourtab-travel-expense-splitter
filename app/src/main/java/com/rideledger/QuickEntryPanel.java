@@ -259,6 +259,7 @@ final class QuickEntryPanel extends LinearLayout {
         splitCustom = splitSegment("自定义", v -> {
             LedgerStyle.hapticTick(v);
             if (payments != null && payments.isMultiCurrency()) {
+                updatePaymentSummary();
                 showError.accept(new IllegalArgumentException("多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担"));
                 return;
             }
@@ -291,25 +292,20 @@ final class QuickEntryPanel extends LinearLayout {
             chip.setTypeface(LedgerStyle.MEDIUM);
             chip.setGravity(Gravity.CENTER);
             chip.setIncludeFontPadding(false);
-            chip.setMinHeight(dp(44));
-            int iconId = switch (choice) {
-                case TRANSPORT -> R.drawable.ic_category_train;
-                case LODGING -> R.drawable.ic_category_bed;
-                case MEALS -> R.drawable.ic_category_meal;
-                default -> 0;
-            };
-            if (iconId != 0) {
-                chip.setCompoundDrawablesRelativeWithIntrinsicBounds(iconId, 0, 0, 0);
-                chip.setCompoundDrawablePadding(dp(5));
-                chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(style.ink));
-            }
+            chip.setSingleLine(true);
+            // setSingleLine resets minimum height. Keep a full touch target around the pill.
+            chip.setMinHeight(dp(48));
+            chip.setCompoundDrawablesRelativeWithIntrinsicBounds(choice.iconRes, 0, 0, 0);
+            chip.setCompoundDrawablePadding(dp(5));
+            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(
+                    LedgerCharts.categoryColor(activity, choice)));
             GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS);
             selected.setStroke(Math.max(dp(1), Math.round(1.5f * getResources().getDisplayMetrics().density)), style.ink);
             android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
             faces.addState(new int[]{android.R.attr.state_selected}, selected);
             faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
             chip.setBackground(new android.graphics.drawable.InsetDrawable(
-                    style.ripple(faces, LedgerStyle.PILL_RADIUS), 0, dp(4), 0, dp(4)));
+                    style.ripple(faces, LedgerStyle.PILL_RADIUS), 0, dp(6), 0, dp(6)));
             chip.setPadding(dp(11), dp(4), dp(11), dp(4));
             chip.setFocusable(true);
             LedgerStyle.pressFeedback(chip);
@@ -641,7 +637,6 @@ final class QuickEntryPanel extends LinearLayout {
             chip.setSelected(active);
             chip.setTextColor(style.ink);
             chip.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
-            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(style.ink));
         }
     }
 
@@ -650,14 +645,20 @@ final class QuickEntryPanel extends LinearLayout {
         if (count == 0) return;
         for (int i = 0; i < count; i++) {
             TextView chip = (TextView) categoryChips.getChildAt(i);
-            LayoutParams params = (LayoutParams) chip.getLayoutParams();
-            width -= LedgerStyle.textWidth(chip) - chip.getPaddingLeft() - chip.getPaddingRight()
-                    + params.getMarginEnd();
+            width -= LedgerStyle.textWidth(chip) - chip.getPaddingLeft() - chip.getPaddingRight();
         }
-        // Leave oversized text horizontally scrollable instead of squeezing icons or labels.
-        int side = Math.max(dp(8), Math.min(dp(14), width / (2 * count)));
+        // Tighten gaps first on narrow screens. Large accessibility text can still scroll.
+        int gap = width >= 2 * count * dp(8) + (count - 1) * dp(8) ? dp(8) : dp(4);
+        int side = Math.max(dp(6), Math.min(dp(14), (width - (count - 1) * gap) / (2 * count)));
         for (int i = 0; i < count; i++) {
-            categoryChips.getChildAt(i).setPadding(side, dp(4), side, dp(4));
+            View chip = categoryChips.getChildAt(i);
+            LayoutParams params = (LayoutParams) chip.getLayoutParams();
+            int margin = i + 1 < count ? gap : 0;
+            if (params.getMarginEnd() != margin) {
+                params.setMarginEnd(margin);
+                chip.setLayoutParams(params);
+            }
+            chip.setPadding(side, dp(4), side, dp(4));
         }
     }
 
@@ -730,7 +731,6 @@ final class QuickEntryPanel extends LinearLayout {
         seg.setTypeface(LedgerStyle.MEDIUM);
         seg.setGravity(Gravity.CENTER);
         seg.setIncludeFontPadding(false);
-        seg.setBackground(style.ripple(null, LedgerStyle.PILL_RADIUS));
         seg.setPadding(dp(3), dp(5), dp(3), dp(5));
         seg.setFocusable(true);
         seg.setContentDescription("分摊方式，" + label);

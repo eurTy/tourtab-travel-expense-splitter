@@ -21,6 +21,92 @@ final class PolicyAccountingChecks {
     static void run() throws Exception {
         boundaryAndCorrections();
         multiplePayersAndCurrencies();
+        departuresAndReturns();
+        lateExpensesWithoutParticipants();
+    }
+
+    private static void lateExpensesWithoutParticipants() throws Exception {
+        Trip trip = team("Lea", "Noah");
+        Event notJoined = policy(trip, "future", "m1", 300, "after_join", 300);
+        Event away = policy(trip, "away", "m2", 100, "all_history", 0);
+        away.data.put("pauses", new JSONArray().put(100));
+        Event original = event(trip, "bus", "expense", 120, money("CNY", 301).put("mode", "personal")
+                .put("payer", "m1").put("shares", trip.team.shares(301, "m1", true)));
+        Event revised = event(trip, "revision", "edit", 420, new JSONObject().put("kind", "expense")
+                .put("target", "bus").put("revision", 1).put("record", shared(trip, 301).put("note", "bus")));
+        Event both = event(trip, "both", "expense", 125, money("CNY", 400).put("mode", "shared")
+                .put("payments", new JSONObject().put("m1", 110).put("m2", 290))
+                .put("shares", trip.team.shares(400, "m1", false)).put("note", "both"));
+        Event mixed = event(trip, "mixed", "expense", 140, money("CNY", 501).put("mode", "shared")
+                .put("payments", new JSONObject().put("m1", money("CNY", 501)).put("m2", money("JPY", 3)))
+                .put("shares", new JSONObject().put("CNY", trip.team.shares(501, "m1", false))
+                        .put("JPY", trip.team.shares(3, "m2", false))));
+        Snapshot snapshot = new Snapshot(trip, Arrays.asList(revised, mixed, both, original, notJoined, away));
+        Summary s = snapshot.totals();
+        require(s.visible.size() == 3 && s.spent.get("CNY") == 1202 && s.spent.get("JPY") == 3
+                && LedgerTotals.share(trip, s, mixed, 0, "CNY") == 501
+                && LedgerTotals.share(trip, s, mixed, 1, "CNY") == 0
+                && LedgerTotals.share(trip, s, mixed, 1, "JPY") == 3
+                && LedgerTotals.share(trip, s, mixed, 0, "JPY") == 0
+                && LedgerReport.from(snapshot).settlement.byCurrency().isEmpty(),
+                "late shared expenses created a debt when nobody participated");
+        checkRow(csv(snapshot), "bus", ",3.01,3.01,0.00,0.00");
+        checkRow(csv(snapshot), "both", ",1.10,1.10,2.90,2.90");
+    }
+
+    private static void departuresAndReturns() throws Exception {
+        Trip trip = team("Lea", "Noah");
+        Event rules = policy(trip, "windows", "m2", 500, "from_time", 100, "manual");
+        rules.data.put("pauses", new JSONArray(Arrays.asList(200, 300, 400, 500)));
+        require(LedgerRules.validEvent(trip, rules), "repeated departures rejected");
+        for (String invalid : new String[]{"[-1]", "[200,200]", "[201,200]", "[100,501]",
+                "[200.5]", "[true]", "[null]", "[\"200\"]"}) {
+            Event broken = policy(trip, "bad", "m2", 500, "all_history", 0);
+            broken.data.put("pauses", new JSONArray(invalid));
+            require(!LedgerRules.validEvent(trip, broken), "invalid departure history accepted " + invalid);
+        }
+        Event gap = event(trip, "gap", "expense", 200, shared(trip, 501));
+        Event revision = event(trip, "edit", "edit", 650, new JSONObject()
+                .put("target", "gap").put("kind", "expense").put("revision", 1)
+                .put("record", shared(trip, 601).put("note", "gap")));
+        Event mixed = event(trip, "mixed", "expense", 450, money("CNY", 301).put("mode", "shared")
+                .put("note", "mixed").put("payments", new JSONObject()
+                        .put("m1", money("CNY", 301)).put("m2", money("JPY", 1)))
+                .put("shares", new JSONObject().put("CNY", trip.team.shares(301, "m1", false))
+                        .put("JPY", trip.team.shares(1, "m2", false))));
+        List<Event> events = new ArrayList<>(Arrays.asList(rules, revision, gap, mixed,
+                event(trip, "early", "expense", 10, shared(trip, 1000).put("note", "early")),
+                event(trip, "in", "expense", 150, shared(trip, 101).put("note", "in")),
+                event(trip, "back", "expense", 300, shared(trip, 103).put("note", "back")),
+                event(trip, "manual", "expense", 350, shared(trip, 203).put("note", "manual")),
+                event(trip, "gap2", "expense", 400, shared(trip, 105).put("note", "gap2")),
+                event(trip, "back2", "expense", 500, shared(trip, 107).put("note", "back2")),
+                event(trip, "paid", "transfer", 250, money("CNY", 40).put("from", "m2").put("to", "m1"))));
+        Snapshot snapshot = new Snapshot(trip, events);
+        Summary s = snapshot.totals();
+        LedgerTotals.MemberPolicy rule = s.memberPolicies.get("m2");
+        require(!rule.paused() && rule.pauseCount() == 2 && rule.lastPauseAt() == 400
+                && !rule.pausedAt(199) && rule.pausedAt(200) && rule.pausedAt(299) && !rule.pausedAt(300)
+                && rule.pausedAt(400) && !rule.pausedAt(500), "departure boundaries are not half open");
+        require(s.visible.size() == 9 && s.spent.get("CNY") == 2521 && s.spent.get("JPY") == 1
+                && s.teamNet.get("m2").get("CNY") == -114 && s.teamNet.get("m2").get("JPY") == 1
+                && s.teamCash.get("m2").get("CNY") == -40 && s.teamCash.get("m2").get("JPY") == -1,
+                "departure changed payment, repayment, visible count or currency totals");
+        String exported = csv(snapshot);
+        checkRow(exported, "early", ",10.00,10.00,0.00,0.00");
+        checkRow(exported, "gap", ",6.01,6.01,0.00,0.00");
+        checkRow(exported, "back", ",1.03,0.52,0.00,0.51");
+        checkRow(exported, "manual", ",2.03,2.03,0.00,0.00");
+        checkRow(exported, "gap2", ",1.05,1.05,0.00,0.00");
+        checkRow(exported, "back2", ",1.07,0.54,0.00,0.53");
+        String log = text(LedgerReport.from(snapshot));
+        require(log.contains("共同分摊暂停记录") && log.contains("恢复共同分摊") && log.contains("Lea 6.01 CNY"),
+                "departure period or effective split missing from report");
+        Collections.reverse(events);
+        require(csv(new Snapshot(trip, events)).equals(exported), "delivery order changed absent member shares");
+        events.add(policy(trip, "legacy", "m2", 700, "all_history", 0));
+        LedgerTotals.MemberPolicy edited = LedgerTotals.extractPolicies(events).get("m2");
+        require(!edited.participates(gap) && edited.excluded.isEmpty(), "join-rule edit erased past absences");
     }
 
     private static void boundaryAndCorrections() throws Exception {

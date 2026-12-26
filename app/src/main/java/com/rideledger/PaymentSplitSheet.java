@@ -146,7 +146,7 @@ final class PaymentSplitSheet {
                     LedgerStyle.CAPTION, style.muted);
             content.addView(hint, fullWidth(8));
         } else if (initialPayments != null && !initialPaymentCurrency.isEmpty()) {
-            TextView hint = style.text("当前多人实付合计 " + Money.format(initialPayments.total, initialPaymentCurrency),
+            TextView hint = style.text("实付合计 " + Money.format(initialPayments.total, initialPaymentCurrency),
                     LedgerStyle.CAPTION, style.muted);
             content.addView(hint, fullWidth(8));
         }

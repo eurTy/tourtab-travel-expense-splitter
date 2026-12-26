@@ -329,6 +329,7 @@ final class PeerProtocol {
                     if (current == null || !current.secret.equals(value.local.trip.secret) || (value.local.trip.team != null &&
                             (current.team == null || !value.local.trip.team.fingerprint.equals(current.team.fingerprint))))
                         throw new IllegalArgumentException("旅行已从本机移除");
+                    if (current.team != null) store.requireTeamSession(current, result.remoteId);
                     added = store.mergeStrict(current.id, events);
                 }
                 for (int i = 0; i < events.length(); i++) value.missing.remove(events.getJSONObject(i).getString("id"));

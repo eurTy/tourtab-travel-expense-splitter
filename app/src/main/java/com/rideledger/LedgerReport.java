@@ -78,12 +78,13 @@ final class LedgerReport {
     final LedgerSettlement settlement;
     final boolean financialConflict;
     final int memberCount, currencyCount;
+    final Map<String, BigInteger> spentMinor;
     final Map<String, LedgerTotals.MemberPolicy> memberPolicies;
 
     private LedgerReport(String tripName, String members, String period, String generatedAt,
                          List<Section> sections, List<LedgerReview.Row> records,
                          LedgerSettlement settlement, boolean financialConflict,
-                         int memberCount, int currencyCount,
+                         int memberCount, int currencyCount, Map<String, BigInteger> spentMinor,
                          Map<String, LedgerTotals.MemberPolicy> memberPolicies) {
         this.tripName = tripName;
         this.members = members;
@@ -95,6 +96,7 @@ final class LedgerReport {
         this.financialConflict = financialConflict;
         this.memberCount = memberCount;
         this.currencyCount = currencyCount;
+        this.spentMinor = spentMinor;
         this.memberPolicies = Collections.unmodifiableMap(new HashMap<>(memberPolicies));
     }
 
@@ -107,7 +109,8 @@ final class LedgerReport {
         records.sort(Comparator.comparingLong((LedgerReview.Row row) -> row.event.at)
                 .thenComparing(row -> row.id).reversed());
 
-        Amounts spending = new Amounts(), funds = new Amounts(), repayments = new Amounts();
+        int spendingCount = 0;
+        Amounts funds = new Amounts(), repayments = new Amounts();
         ExchangeAmounts exchanges = new ExchangeAmounts();
         Map<String, Amounts> types = new HashMap<>(), paid = new HashMap<>(), shares = new HashMap<>();
         Map<String, Amounts> fundsByMember = new HashMap<>();
@@ -127,7 +130,7 @@ final class LedgerReport {
                     catch (org.json.JSONException | IllegalArgumentException invalid) { break; }
                     boolean multi = payments.isMultiCurrency();
                     Map<String, Long> totals = multi ? payments.totalsByCurrency() : Collections.singletonMap(code, amount);
-                    spending.add(totals);
+                    spendingCount++;
                     add(types, row.type, totals);
                     add(days, day(row), totals);
                     if (multi) {
@@ -197,8 +200,8 @@ final class LedgerReport {
         if (!warnings.isEmpty()) sections.add(new Section("账本提醒", warnings));
 
         List<Entry> totals = new ArrayList<>();
-        totals.add(new Entry("支出笔数", spending.count + " 笔"));
-        spending.values.forEach((code, amount) -> totals.add(new Entry(code, decimal(amount, code), "",
+        totals.add(new Entry("支出笔数", spendingCount + " 笔"));
+        review.spentMinor.forEach((code, amount) -> totals.add(new Entry(code, decimal(amount, code), "",
                 new AmountColumn("", Collections.singletonMap(code, amount)))));
         sections.add(new Section("支出总计", totals));
 
@@ -214,8 +217,12 @@ final class LedgerReport {
         List<String> memberNames = new ArrayList<>();
         List<Entry> memberSpending = new ArrayList<>(), balances = new ArrayList<>();
         List<Entry> memberFunds = new ArrayList<>(), memberExchanges = new ArrayList<>();
+        List<Entry> pausedShares = new ArrayList<>();
         for (int i = 0; i < trip.people(); i++) {
             String member = trip.member(i);
+            LedgerTotals.MemberPolicy policy = summary.memberPolicies.get(member);
+            if (policy != null && policy.pauseCount() > 0)
+                pausedShares.add(new Entry(trip.nameOf(member), pauseDetails(policy)));
             Map<String, Long> cash = cash(trip, summary, member, i);
             Amounts memberPaid = paid.get(member), memberShares = shares.get(member);
             Amounts contributed = fundsByMember.get(member);
@@ -226,8 +233,8 @@ final class LedgerReport {
                 continue;
             String name = trip.nameOf(member);
             memberNames.add(name);
-            if (contributed != null) memberFunds.add(movementEntry(name, contributed, Collections.emptyList()));
-            if (converted != null) memberExchanges.add(converted.entry(name, Collections.emptyList()));
+            if (contributed != null) memberFunds.add(movementEntry(i, name, contributed, Collections.emptyList()));
+            if (converted != null) memberExchanges.add(converted.entry(i, name, Collections.emptyList()));
             if (memberPaid != null || memberShares != null || review.settlementAmounts.hasNet(i)) {
                 memberSpending.add(new Entry(i, name, "已付 " + subtotal(memberPaid) + "\n应承担 " + subtotal(memberShares),
                         "", Collections.emptyList(), column("已付", memberPaid), column("分摊", memberShares)));
@@ -239,13 +246,14 @@ final class LedgerReport {
             }
         }
         sections.add(section("成员付款与承担", memberSpending, "暂无支出"));
+        if (!pausedShares.isEmpty()) sections.add(new Section("共同分摊暂停记录", pausedShares));
         sections.add(section("每日支出", byDay, "暂无支出"));
 
         List<Entry> movements = new ArrayList<>();
         movements.add(new Entry("统计口径", "支出总计只计消费，金额按原币种汇总。"));
-        movements.add(movementEntry("现金入账", funds, memberFunds));
-        movements.add(movementEntry("还款", repayments, Collections.emptyList()));
-        movements.add(exchanges.entry("换汇", memberExchanges));
+        movements.add(movementEntry(-1, "现金入账", funds, memberFunds));
+        movements.add(movementEntry(-1, "还款", repayments, Collections.emptyList()));
+        movements.add(exchanges.entry(-1, "换汇", memberExchanges));
         sections.add(new Section("资金往来", movements));
         sections.add(section("当前现金", balances, summary.incomplete ? "金额超出汇总范围" : "暂无现金记录"));
         sections.add(section("当前结算", settlement(review),
@@ -265,12 +273,22 @@ final class LedgerReport {
             String first = day(records.get(records.size() - 1)), last = day(records.get(0));
             period = first.equals(last) ? first : first + " 至 " + last;
         }
-        java.util.Set<String> currencySet = new java.util.TreeSet<>(spending.values.keySet());
+        java.util.Set<String> currencySet = new java.util.TreeSet<>(review.spentMinor.keySet());
         currencySet.addAll(review.cashTotal.keySet());
         String generated = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date());
         return new LedgerReport(trip.name, String.join("、", memberNames), period, generated, sections, records,
-                review.settlementAmounts, review.financialConflict, trip.people(), currencySet.size(),
+                review.settlementAmounts, review.financialConflict, trip.people(), currencySet.size(), review.spentMinor,
                 summary.memberPolicies);
+    }
+
+    private static String pauseDetails(LedgerTotals.MemberPolicy policy) {
+        SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
+        StringBuilder details = new StringBuilder(policy.pauseSummary());
+        for (int i = 0; i < policy.pauses.size(); i += 2) {
+            details.append("\n").append(date.format(new Date(policy.pauses.get(i)))).append(" 至 ");
+            details.append(i + 1 == policy.pauses.size() ? "今" : date.format(new Date(policy.pauses.get(i + 1))));
+        }
+        return details.toString();
     }
 
     private static Map<String, Long> cash(LedgerStore.Trip trip, LedgerStore.Summary summary, String member, int index) {
@@ -324,10 +342,10 @@ final class LedgerReport {
 
     private static String subtotal(Amounts amounts) { return amounts == null ? "0" : amounts.format(); }
 
-    private static Entry movementEntry(String label, Amounts amounts, List<Entry> memberTotals) {
+    private static Entry movementEntry(int memberIndex, String label, Amounts amounts, List<Entry> memberTotals) {
         String count = amounts.count + " 笔";
         String value = amounts.count == 0 ? count : count + " · " + amounts.format();
-        return new Entry(label, value, count, memberTotals, column("", amounts));
+        return new Entry(memberIndex, label, value, count, memberTotals, column("", amounts));
     }
 
     private static String decimal(BigInteger minor, String code) {
@@ -366,10 +384,10 @@ final class LedgerReport {
             in.add(data.optString("toCurrency"), data.optLong("toAmount"));
         }
 
-        Entry entry(String label, List<Entry> memberTotals) {
+        Entry entry(int memberIndex, String label, List<Entry> memberTotals) {
             String count = out.count + " 笔";
             String value = out.count == 0 ? count : count + "\n换出 " + out.format() + "\n换入 " + in.format();
-            return new Entry(label, value, count, memberTotals, column("换出", out), column("换入", in));
+            return new Entry(memberIndex, label, value, count, memberTotals, column("换出", out), column("换入", in));
         }
     }
 

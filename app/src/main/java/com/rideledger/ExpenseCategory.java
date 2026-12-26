@@ -5,15 +5,19 @@ import java.util.List;
 
 /** The optional category at the start of an ordinary expense note. */
 enum ExpenseCategory {
-    TRANSPORT("交通"),
-    LODGING("住宿"),
-    MEALS("餐食"),
-    OTHER("未分类");
+    TRANSPORT("交通", R.drawable.ic_category_train),
+    LODGING("住宿", R.drawable.ic_category_bed),
+    MEALS("餐食", R.drawable.ic_category_meal),
+    SUPPLIES("补给", R.drawable.ic_category_supplies),
+    OTHER("未分类", 0);
 
-    static final List<ExpenseCategory> SHORTCUTS = Arrays.asList(TRANSPORT, LODGING, MEALS);
+    static final List<ExpenseCategory> SHORTCUTS = Arrays.asList(TRANSPORT, LODGING, MEALS, SUPPLIES);
     final String label;
-    ExpenseCategory(String label) {
+    final int iconRes;
+
+    ExpenseCategory(String label, int iconRes) {
         this.label = label;
+        this.iconRes = iconRes;
     }
 
     private String tag() { return "【" + label + "】"; }

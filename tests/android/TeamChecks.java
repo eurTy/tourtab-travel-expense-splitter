@@ -58,6 +58,7 @@ final class TeamChecks {
     };
 
     static void run(Context base, PeerProtocolChecks.Sink sink) {
+        DeviceReleaseChecks.run(base, sink);
         sink.check("multiple payers: exact cash and debt, offline edit, durable replay and original time", () -> {
             try (Device root = new Device(base); Device guest = new Device(base)) {
                 root.trip = root.store.createOpenTeam("共同付款", "甲", 2);
@@ -157,6 +158,29 @@ final class TeamChecks {
                 require(manifest.getInt("version") == 2 && item.getString("id").equals(original.id) &&
                         item.getString("sha256").equals(image.digest) && Arrays.equals(files.get(item.getString("path")), image.photo) &&
                         new String(files.get("ledger.jsonl"), StandardCharsets.UTF_8).contains(original.id), "backup did not contain the journal and its receipt");
+            }
+        });
+        sink.check("release: an old receipt confirmation cannot stand in for a replacement phone", () -> {
+            try (Device host = new Device(base); Device old = new Device(base); Device next = new Device(base)) {
+                host.trip = host.store.createOpenTeam("换机小票", "甲", 2);
+                String id = host.trip.id;
+                String invite = host.store.inviteCode(host.trip);
+                old.trip = old.store.joinTrip(invite, "乙");
+                new LedgerActions(host.store).expense(host.trip, "m1", "CNY", "8.30", false, "票", receiptPhoto(7));
+                String event = host.store.summary(id).visible.get(0).id;
+                require(exchange(old, host, true, true, "", "").complete() &&
+                        host.store.receipts.get(id, event).confirmed == 1, "initial receipt did not arrive");
+                LedgerReceipts.Entry photo = host.store.receipts.get(id, event);
+                require(host.store.releaseSeat(host.trip, 1), "could not release receipt recipient");
+                host.reopen();
+                require(!host.store.receipts.acknowledge(id, photo, old.id.deviceId) &&
+                        host.store.receipts.get(id, event).confirmed == 0, "late confirmation restored an old receipt");
+                next.trip = next.store.joinTrip(invite, "乙");
+                require(exchange(next, host).complete() && !next.store.receipts.get(id, event).available &&
+                        host.store.receipts.get(id, event).confirmed == 0, "reference alone confirmed the new device");
+                require(exchange(host, next, true, true, "", "").complete() &&
+                        next.store.receipts.get(id, event).available && host.store.receipts.get(id, event).confirmed == 1,
+                        "replacement did not confirm its own photo");
             }
         });
         sink.check("receipts: offline replacement versus removal, expense deletion, and no resurrection", () -> {
@@ -380,6 +404,48 @@ final class TeamChecks {
                 require(a.count() == b.count() && b.store.summary(b.trip.id).visible.size() == 3
                         && b.store.summary(b.trip.id).teamNet.get("m1").get("CNY") == 5500L,
                         "full history reset lost a cent or recorded a duplicate");
+            }
+        });
+
+        sink.check("mid-trip: leave, repay offline, rejoin and preserve past shares on both devices", () -> {
+            try (Device a = new Device(base); Device b = new Device(base)) {
+                a.trip = a.store.createOpenTeam("分段同行", "Lea", 2);
+                b.trip = b.store.joinTrip(a.store.inviteCode(a.trip), "Noah");
+                require(exchange(b, a).complete(), "could not enroll");
+                a.reopen();
+                b.reopen();
+                LedgerActions actions = new LedgerActions(a.store);
+                actions.expense(a.trip, "m1", "CNY", "100", false, "before");
+                a.store.setMemberPaused(a.trip, "m2", null, true);
+                actions.expense(a.trip, "m1", "CNY", "35", false, "away");
+                new LedgerActions(b.store).transfer(b.trip, "m2", "m1", "CNY", "15");
+                require(exchange(a, b).complete(), "departure and repayment not exchanged");
+                b.reopen();
+                require(b.store.memberPolicy(b.trip, "m2").paused()
+                        && b.store.summary(b.trip.id).teamNet.get("m1").get("CNY") == 3500,
+                        "departure changed an earlier expense or removed repayment");
+                a.store.setMemberPaused(a.trip, "m2", a.store.memberPolicy(a.trip, "m2"), false);
+                actions.expense(a.trip, "m1", "CNY", "55", false, "back");
+                require(exchange(b, a).complete() && exchange(a, b).complete(), "return did not converge");
+                for (Device d : Arrays.asList(a, b)) {
+                    d.reopen();
+                    LedgerStore.Summary s = d.store.summary(d.trip.id);
+                    LedgerTotals.MemberPolicy p = s.memberPolicies.get("m2");
+                    require(!p.paused() && p.pauseCount() == 1 && s.visible.size() == 4
+                            && s.spent.get("CNY") == 19000 && s.teamNet.get("m1").get("CNY") == 6250
+                            && s.teamCash.get("m2").get("CNY") == -1500,
+                            "rejoining or reopening double counted the absent period");
+                }
+                a.store.setMemberPaused(a.trip, "m1", null, true);
+                try {
+                    a.store.setMemberPaused(a.trip, "m2", a.store.memberPolicy(a.trip, "m2"), true);
+                    throw new AssertionError("last participant allowed to leave");
+                } catch (IllegalArgumentException expected) {
+                    require(!a.store.memberPolicy(a.trip, "m2").paused(), "last participant lost");
+                }
+                a.store.setMemberPaused(a.trip, "m1", a.store.memberPolicy(a.trip, "m1"), false);
+                require(exchange(a, b).complete() && !b.store.memberPolicy(b.trip, "m1").paused(),
+                        "organizer return was not propagated");
             }
         });
 
@@ -1018,22 +1084,22 @@ final class TeamChecks {
         return ready.size() == 1 && key.equals(ready.get(0).key);
     }
 
-    private static LedgerStore.Event record(Device device, String currency, long amount, String note) throws Exception {
+    static LedgerStore.Event record(Device device, String currency, long amount, String note) throws Exception {
         String payer = device.trip.localPerson;
         return device.store.add(device.trip.id, "expense", new JSONObject().put("payer", payer).put("currency", currency)
                 .put("amount", amount).put("mode", "shared").put("note", note)
                 .put("shares", device.trip.team.shares(amount, payer, false)));
     }
 
-    private static final class Pair {
+    static final class Pair {
         PeerProtocol.Result client, server;
         Exception clientError, serverError;
         boolean complete() { return client != null && server != null && client.complete && server.complete; }
         @Override public String toString() { return "client=" + clientError + ", server=" + serverError; }
     }
 
-    private static Pair exchange(Device from, Device to) throws Exception { return exchange(from, to, "", ""); }
-    private static Pair exchange(Device from, Device to, String clientFault, String serverFault) throws Exception {
+    static Pair exchange(Device from, Device to) throws Exception { return exchange(from, to, "", ""); }
+    static Pair exchange(Device from, Device to, String clientFault, String serverFault) throws Exception {
         return exchange(from, to, false, false, clientFault, serverFault);
     }
 
@@ -1163,7 +1229,7 @@ final class TeamChecks {
         return socket;
     }
 
-    private static final class Device implements AutoCloseable {
+    static final class Device implements AutoCloseable {
         final PeerProtocolChecks.Ctx context;
         final Team.Identity id;
         final AtomicInteger inboundDials = new AtomicInteger();

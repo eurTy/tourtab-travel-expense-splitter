@@ -6,8 +6,6 @@ import android.os.Build;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -15,22 +13,19 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /** Drag the selected capsule to change currency. Swipe the other tabs to browse longer lists. */
-final class CashCurrencyStrip extends HorizontalScrollView {
+final class CashCurrencyStrip extends SelectionTrack.Viewport {
     private static final int MAX_VISIBLE = 5;
     private final LedgerStyle style;
     private final SelectionTrack track;
-    private final int slop, minWidth;
+    private final int minWidth;
     private int selected, highlighted, slots;
-    private float slotWidth, downX, downY, pointerX, grabOffset;
-    private boolean canDrag, dragging, touching, edgeSignalled;
-    private long lastFrame;
+    private float slotWidth;
+    private boolean touching, edgeSignalled;
     private final Runnable settle = this::snapViewport;
-    private final Runnable edgeScroll = this::advanceAtEdge;
 
     CashCurrencyStrip(Context context, LedgerStyle style, List<String> codes, Consumer<String> onChange) {
         super(context);
         this.style = style;
-        slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setHorizontalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         if (Build.VERSION.SDK_INT >= 29) setEdgeEffectColor(style.muted);
@@ -40,7 +35,7 @@ final class CashCurrencyStrip extends HorizontalScrollView {
         }
         setClipToOutline(true);
         track = style.choiceTrack();
-        track.setDraggable(false);
+        track.setOnDragPreview(this::highlight, () -> highlight(selected));
         android.graphics.drawable.Drawable pill = track.getBackground();
         track.setBackground(null);
         setBackground(pill);
@@ -58,7 +53,6 @@ final class CashCurrencyStrip extends HorizontalScrollView {
             tab.setGravity(Gravity.CENTER);
             tab.setSingleLine();
             tab.setMinHeight(style.dp(48));
-            tab.setBackground(style.ripple(null, LedgerStyle.PILL_RADIUS));
             tab.setPadding(style.dp(4), 0, style.dp(4), 0);
             tab.setFocusable(true);
             tab.setSelected(i == 0);
@@ -66,7 +60,7 @@ final class CashCurrencyStrip extends HorizontalScrollView {
                 highlight(index);
                 track.select(index);
                 if (selected == index) return;
-                if (!dragging || !edgeSignalled) LedgerStyle.hapticTick(v);
+                LedgerStyle.hapticTick(v);
                 track.getChildAt(selected).setSelected(false);
                 selected = index;
                 v.setSelected(true);
@@ -117,41 +111,13 @@ final class CashCurrencyStrip extends HorizontalScrollView {
             removeCallbacks(settle);
             touching = true;
             edgeSignalled = false;
-            downX = event.getX();
-            downY = event.getY();
-            float offset = downX + getScrollX() - getPaddingLeft() - (selected + .5f) * slotWidth;
-            boolean onThumb = Math.abs(offset) < slotWidth / 2;
-            canDrag = onThumb || slots == track.getChildCount();
-            grabOffset = onThumb ? offset : 0;
         }
         boolean handled = super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             touching = false;
-            if (dragging) finishDrag(action == MotionEvent.ACTION_CANCEL);
-            else scheduleSnap();
+            scheduleSnap();
         }
         return handled;
-    }
-
-    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-        if (canDrag && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            float dx = Math.abs(event.getX() - downX), dy = Math.abs(event.getY() - downY);
-            if (dy > slop && dy >= dx) canDrag = false;
-            else if (dx > slop && dx > dy) {
-                getParent().requestDisallowInterceptTouchEvent(true);
-                track.animate().cancel();
-                dragging = true;
-                dragTo(event.getX());
-                return true;
-            }
-        }
-        return super.onInterceptTouchEvent(event);
-    }
-
-    @Override public boolean onTouchEvent(MotionEvent event) {
-        if (!dragging) return super.onTouchEvent(event);
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) dragTo(event.getX());
-        return true;
     }
 
     private void highlight(int index) {
@@ -159,51 +125,6 @@ final class CashCurrencyStrip extends HorizontalScrollView {
         ((TextView) track.getChildAt(highlighted)).setTextColor(style.muted);
         ((TextView) track.getChildAt(index)).setTextColor(style.primary);
         highlighted = index;
-    }
-
-    private void dragTo(float x) {
-        pointerX = x - getPaddingLeft() - grabOffset;
-        preview();
-        removeCallbacks(edgeScroll);
-        lastFrame = getDrawingTime();
-        if (slots < track.getChildCount()) postOnAnimation(edgeScroll);
-    }
-
-    private void preview() {
-        float index = (pointerX + getScrollX()) / slotWidth - .5f;
-        float clamped = Math.max(0f, Math.min(index, track.getChildCount() - 1));
-        track.preview(clamped);
-        highlight(Math.round(clamped));
-        float excess = index - clamped;
-        if (Math.abs(excess) > .08f) edgeFeedback();
-        if (ValueAnimator.areAnimatorsEnabled())
-            track.setTranslationX(style.dp(6) * (float) Math.tanh(excess * 2));
-    }
-
-    // Keep scrolling while a finger holds the thumb against a viewport edge.
-    private void advanceAtEdge() {
-        if (!dragging) return;
-        float left = pointerX / slotWidth - .65f;
-        float speed = Math.min(0, left) + Math.max(0, left - slots + 1.3f);
-        if (speed == 0 || !canScrollHorizontally(speed < 0 ? -1 : 1)) return;
-        long now = getDrawingTime();
-        int step = Math.round(Math.min(32, now - lastFrame) * slotWidth * Math.min(1f, Math.abs(speed)) / 180f);
-        lastFrame = now;
-        scrollBy(speed < 0 ? -step : step, 0);
-        preview();
-        postOnAnimation(edgeScroll);
-    }
-
-    private void finishDrag(boolean cancelled) {
-        removeCallbacks(edgeScroll);
-        if (cancelled) {
-            highlight(selected);
-            track.select(selected);
-        } else track.getChildAt(highlighted).performClick();
-        dragging = false;
-        if (track.getTranslationX() != 0)
-            track.animate().translationX(0f).setDuration(155).setInterpolator(LedgerStyle.EASE).start();
-        snapViewport();
     }
 
     private void edgeFeedback() {
@@ -214,7 +135,7 @@ final class CashCurrencyStrip extends HorizontalScrollView {
 
     @Override protected void onOverScrolled(int x, int y, boolean clampedX, boolean clampedY) {
         super.onOverScrolled(x, y, clampedX, clampedY);
-        if (clampedX && !dragging) edgeFeedback();
+        if (clampedX) edgeFeedback();
     }
 
     @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
@@ -237,7 +158,7 @@ final class CashCurrencyStrip extends HorizontalScrollView {
 
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(settle);
-        removeCallbacks(edgeScroll);
+        touching = false;
         super.onDetachedFromWindow();
     }
 }
