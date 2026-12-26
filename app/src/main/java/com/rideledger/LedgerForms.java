@@ -286,6 +286,19 @@ final class LedgerForms {
             modeRow.addView(option, width);
             modeButtons[i] = option;
         }
+        modeRow.setOnDragPreview(index -> {
+            for (int i = 0; i < modeButtons.length; i++) {
+                boolean active = i == index;
+                modeButtons[i].setSelected(active);
+                modeButtons[i].setTypeface(active ? LedgerStyle.MEDIUM : android.graphics.Typeface.DEFAULT);
+            }
+        }, () -> {
+            for (int i = 0; i < modeButtons.length; i++) {
+                boolean active = i == selectedMode[0];
+                modeButtons[i].setSelected(active);
+                modeButtons[i].setTypeface(active ? LedgerStyle.MEDIUM : android.graphics.Typeface.DEFAULT);
+            }
+        });
         String initialMode = data.optString("mode");
         selectedMode[0] = "custom".equals(initialMode) ? 2 : "personal".equals(initialMode) ? 1 : 0;
         IntConsumer updatePayment = selected -> {
@@ -480,7 +493,8 @@ final class LedgerForms {
         LinearLayout targetLine = new LinearLayout(activity);
         targetLine.setGravity(Gravity.CENTER_VERTICAL);
         targetLine.setBaselineAligned(false);
-        CurrencyInput currency = currencyInput(targetLine, trip.id, "结算币种", currencyHistory.quickDefault(trip.id), false, false);
+        CurrencyInput currency = currencyInput(targetLine, trip.id, "全局原币",
+                LedgerCurrencyRates.baseCurrency(LedgerCurrencyRates.prefs(activity)), false, false);
         currency.caption.setPaddingRelative(0, 0, dp(LedgerStyle.CONTROL_GAP), 0);
         currency.caption.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         targetLine.setGravity(Gravity.CENTER);
@@ -496,9 +510,9 @@ final class LedgerForms {
                 settlement, financialConflict, readExecutor, shareScope);
         sheet.setOnConverted(onConverted);
         sheet.setExtraCurrencies(extraCurrencies);
-        currency.historyButton.setContentDescription("选择结算币种");
+        currency.historyButton.setContentDescription("选择全局原币");
         currency.historyButton.setOnClickListener(sheet::chooseTarget);
-        showSheet("汇率结算", null, form, "计算结算", (dialog, confirm, cancel, error) -> sheet.calculate(error));
+        showSheet("汇率设置", null, form, "应用并计算", (dialog, confirm, cancel, error) -> sheet.calculate(error));
         settlementSheet = shareScope == null ? sheet : null;
     }
 

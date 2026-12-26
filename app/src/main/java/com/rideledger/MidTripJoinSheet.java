@@ -1,0 +1,562 @@
+package com.rideledger;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/** TourTab glass bottom sheet for configuring mid-trip join AA participation without mutating payments or cash. */
+final class MidTripJoinSheet {
+    private static final String[] MODES = {"after_join", "from_time", "all_history"};
+    private static final String[] MODE_LABELS = {"从现在起算", "按时间轴", "全部历史AA"};
+    private static final SimpleDateFormat SHORT_TIME = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
+
+    private MidTripJoinSheet() {}
+
+    static void show(Activity activity, LedgerStore store, LedgerStore.Trip trip, String targetMember,
+                     Runnable onSaved, java.util.function.Consumer<Exception> onError) {
+        LedgerStyle style = new LedgerStyle(activity);
+        List<LedgerStore.Event> all = store.events(trip.id);
+        Map<String, LedgerTotals.MemberPolicy> existingPolicies = LedgerTotals.extractPolicies(all);
+        LedgerTotals.MemberPolicy currentPolicy = existingPolicies.get(targetMember);
+
+        // Chronological list of shared expenses eligible for mid-trip join projection (oldest -> newest).
+        List<LedgerStore.Event> sharedExpenses = new ArrayList<>();
+        for (LedgerStore.Event e : LedgerRevisions.visibleRecords(all)) {
+            if ("expense".equals(e.kind) && "shared".equals(e.data.optString("mode"))) {
+                sharedExpenses.add(e);
+            }
+        }
+        sharedExpenses.sort(Comparator.comparingLong((LedgerStore.Event e) -> e.at).thenComparing(e -> e.id));
+        // Display list is newest -> oldest so top items match "现在" and sweeping down walks back in time.
+        List<LedgerStore.Event> displayExpenses = new ArrayList<>(sharedExpenses);
+        Collections.reverse(displayExpenses);
+
+        Dialog dialog = new Dialog(activity, R.style.LedgerTheme);
+        Window window = dialog.getWindow();
+        if (window != null) window.setGravity(Gravity.BOTTOM);
+
+        LinearLayout sheet = new LinearLayout(activity);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        int pad = style.dp(LedgerStyle.PAGE_INSET);
+        sheet.setPadding(pad, style.dp(12), pad, style.dp(18));
+
+        View handle = new View(activity);
+        handle.setBackground(style.rounded(style.divider, Color.TRANSPARENT, 3));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(style.dp(36), style.dp(4));
+        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        handleLp.bottomMargin = style.dp(12);
+        sheet.addView(handle, handleLp);
+
+        String targetName = trip.nameOf(targetMember);
+        TextView title = style.heading(targetName + " · 分摊起点", 19);
+        title.setIncludeFontPadding(false);
+        sheet.addView(title);
+
+        TextView subtitle = style.text("仅调整共同支出分摊，不影响付款与现金余额", LedgerStyle.CAPTION, style.muted);
+        subtitle.setPadding(0, style.dp(4), 0, style.dp(12));
+        sheet.addView(subtitle);
+
+        final int totalCount = sharedExpenses.size();
+        final int[] modeIndex = {1};
+        final long[] effectiveAt = {System.currentTimeMillis()};
+        final Set<String> excludedIds = new HashSet<>();
+        if (currentPolicy != null) {
+            for (int i = 0; i < MODES.length; i++) {
+                if (MODES[i].equals(currentPolicy.mode)) modeIndex[0] = i;
+            }
+            effectiveAt[0] = currentPolicy.effectiveAt;
+            excludedIds.addAll(currentPolicy.excluded);
+        }
+
+        // Reversed timeline progress: 0 = "现在" (left, 0 historical), totalCount = earliest expense (right, all historical).
+        final int[] initialProgress = {0};
+        if (currentPolicy != null && totalCount > 0) {
+            if ("all_history".equals(currentPolicy.mode)) {
+                initialProgress[0] = totalCount;
+            } else if ("after_join".equals(currentPolicy.mode)) {
+                initialProgress[0] = 0;
+            } else {
+                int countIncluded = 0;
+                for (LedgerStore.Event e : sharedExpenses) {
+                    if (e.at >= effectiveAt[0]) countIncluded++;
+                }
+                initialProgress[0] = countIncluded;
+            }
+        }
+
+        SelectionTrack track = style.segments();
+        TextView[] tabs = new TextView[MODES.length];
+        LinearLayout timelineBox = new LinearLayout(activity);
+        timelineBox.setOrientation(LinearLayout.VERTICAL);
+        TextView timeMarker = style.text("", LedgerStyle.LABEL, style.title);
+        timeMarker.setTypeface(LedgerStyle.MEDIUM);
+        SeekBar seekBar = new SeekBar(activity);
+        LinearLayout tickRow = new LinearLayout(activity);
+        tickRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView startLabel = style.text("", 12, style.muted);
+        TextView endLabel = style.text("", 12, style.muted);
+        endLabel.setGravity(Gravity.END);
+        tickRow.addView(startLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        tickRow.addView(endLabel, new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView preview = style.text("", LedgerStyle.LABEL, style.ink);
+        preview.setTypeface(LedgerStyle.MEDIUM);
+        preview.setPadding(style.dp(12), style.dp(10), style.dp(12), style.dp(10));
+        preview.setBackground(style.rounded(style.soft, Color.TRANSPARENT, LedgerStyle.CONTROL_RADIUS));
+
+        LinearLayout expandRow = new LinearLayout(activity);
+        expandRow.setOrientation(LinearLayout.HORIZONTAL);
+        expandRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView dragHint = style.text("拖动勾选框连选", 11, style.muted);
+        dragHint.setVisibility(View.INVISIBLE);
+        expandRow.addView(dragHint, new LinearLayout.LayoutParams(0, -2, 1));
+        Button expandBtn = style.button("展开逐笔勾选 ▾", LedgerStyle.Action.QUIET, null);
+        expandBtn.setTextSize(LedgerStyle.CAPTION);
+        expandRow.addView(expandBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        ScrollView listScroll = new ScrollView(activity);
+        listScroll.setVerticalScrollBarEnabled(false);
+        listScroll.setVerticalFadingEdgeEnabled(true);
+        listScroll.setFadingEdgeLength(style.dp(22));
+        listScroll.setVisibility(View.GONE);
+
+        seekBar.setMax(Math.max(1, totalCount));
+        seekBar.setProgress(initialProgress[0]);
+        final boolean[] listExpanded = {false};
+        final boolean[] builtRows = {false};
+        final List<CheckBox> rowBoxes = new ArrayList<>();
+        final Runnable[] updatePreviewAndRows = new Runnable[1];
+
+        java.util.function.IntToLongFunction progressToTime = p -> {
+            if (totalCount == 0 || p <= 0) return System.currentTimeMillis();
+            if (p >= totalCount) return sharedExpenses.get(0).at;
+            return sharedExpenses.get(totalCount - p).at;
+        };
+
+        Runnable syncTabs = () -> {
+            for (int i = 0; i < tabs.length; i++) {
+                boolean active = i == modeIndex[0];
+                tabs[i].setTextColor(active ? style.primary : style.muted);
+                tabs[i].setTypeface(active ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
+                tabs[i].setSelected(active);
+            }
+            track.select(modeIndex[0]);
+        };
+
+        for (int i = 0; i < MODES.length; i++) {
+            int index = i;
+            TextView tab = style.text(MODE_LABELS[i], LedgerStyle.CAPTION, style.muted);
+            tab.setGravity(Gravity.CENTER);
+            tab.setSingleLine(true);
+            tab.setMinHeight(style.dp(40));
+            tab.setPadding(style.dp(8), style.dp(6), style.dp(8), style.dp(6));
+            tab.setOnClickListener(v -> {
+                LedgerStyle.hapticTick(v);
+                modeIndex[0] = index;
+                if (index == 0) effectiveAt[0] = System.currentTimeMillis();
+                else if (index == 2) effectiveAt[0] = 0L;
+                else effectiveAt[0] = progressToTime.applyAsLong(seekBar.getProgress());
+                syncTabs.run();
+                updatePreviewAndRows[0].run();
+            });
+            track.addView(tab, new LinearLayout.LayoutParams(0, -2, 1));
+            tabs[i] = tab;
+        }
+        track.setOnDragPreview(index -> {
+            for (int i = 0; i < tabs.length; i++) {
+                boolean active = i == index;
+                tabs[i].setTextColor(active ? style.primary : style.muted);
+                tabs[i].setTypeface(active ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
+            }
+        }, syncTabs);
+
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(-1, -2);
+        trackLp.bottomMargin = style.dp(12);
+        sheet.addView(track, trackLp);
+
+        timelineBox.addView(timeMarker, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(-1, -2);
+        seekLp.topMargin = style.dp(6);
+        timelineBox.addView(seekBar, seekLp);
+        timelineBox.addView(tickRow, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(-1, -2);
+        tlLp.bottomMargin = style.dp(12);
+        sheet.addView(timelineBox, tlLp);
+
+        // Left = "现在", Right = earliest shared expense (walk backward in time from now -> start).
+        if (totalCount > 0) {
+            startLabel.setText("现在");
+            endLabel.setText(SHORT_TIME.format(new Date(sharedExpenses.get(0).at)));
+        } else {
+            startLabel.setText("现在");
+            endLabel.setText("暂无共同支出");
+        }
+
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                LedgerStyle.hapticTick(bar);
+                effectiveAt[0] = progressToTime.applyAsLong(progress);
+                updatePreviewAndRows[0].run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+
+        sheet.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(-1, -2);
+        expLp.topMargin = style.dp(2);
+        sheet.addView(expandRow, expLp);
+
+        // Apple-Photos-style drag-select container for vertical range sweeping.
+        DragSelectContainer checkContainer = new DragSelectContainer(
+                activity, listScroll, style, displayExpenses, rowBoxes, excludedIds,
+                () -> MODES[modeIndex[0]],
+                () -> effectiveAt[0],
+                () -> updatePreviewAndRows[0].run());
+        listScroll.addView(checkContainer, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, style.dp(200));
+        scrollLp.bottomMargin = style.dp(8);
+        sheet.addView(listScroll, scrollLp);
+
+        Runnable ensureRowsBuilt = () -> {
+            if (builtRows[0]) return;
+            builtRows[0] = true;
+            checkContainer.removeAllViews();
+            rowBoxes.clear();
+            if (displayExpenses.isEmpty()) {
+                checkContainer.addView(style.text("暂无共同支出记录", LedgerStyle.CAPTION, style.muted));
+                return;
+            }
+            for (int i = 0; i < displayExpenses.size(); i++) {
+                LedgerStore.Event expense = displayExpenses.get(i);
+                CheckBox box = new CheckBox(activity);
+                String note = ExpenseCategory.visibleNote(expense.data.optString("note", ""));
+                String label = SHORT_TIME.format(new Date(expense.at))
+                        + "  " + Money.format(expense.data.optLong("amount"), expense.data.optString("currency"))
+                        + (note.isEmpty() ? "" : " · " + note);
+                box.setText(label);
+                box.setTextSize(LedgerStyle.CAPTION);
+                box.setMinHeight(style.dp(40));
+                box.setOnClickListener(v -> {
+                    if (!box.isEnabled()) return;
+                    if (box.isChecked()) excludedIds.remove(expense.id);
+                    else excludedIds.add(expense.id);
+                    updatePreviewAndRows[0].run();
+                });
+                rowBoxes.add(box);
+                checkContainer.addView(box, new LinearLayout.LayoutParams(-1, -2));
+            }
+        };
+
+        updatePreviewAndRows[0] = () -> {
+            String mode = MODES[modeIndex[0]];
+            boolean showTimeline = "from_time".equals(mode) && totalCount > 0;
+            timelineBox.setVisibility(showTimeline ? View.VISIBLE : View.GONE);
+            if (showTimeline) {
+                int p = seekBar.getProgress();
+                String label = p <= 0
+                        ? "起点：现在（倒退滑向右侧以纳入历史）"
+                        : "倒退至：" + SHORT_TIME.format(new Date(progressToTime.applyAsLong(p)));
+                timeMarker.setText(label);
+            }
+            LedgerTotals.MemberPolicy draft = new LedgerTotals.MemberPolicy("draft", targetMember, mode,
+                    "all_history".equals(mode) ? 0L : effectiveAt[0], System.currentTimeMillis(), excludedIds, targetName);
+            int includedCount = 0;
+            Map<String, Long> estimateByCur = new TreeMap<>();
+            for (LedgerStore.Event expense : sharedExpenses) {
+                if (!draft.participates(expense)) continue;
+                includedCount++;
+                try {
+                    ExpensePayments payments = ExpensePayments.read(expense.data);
+                    Map<String, Long> byCur = payments.isMultiCurrency()
+                            ? payments.totalsByCurrency()
+                            : Collections.singletonMap(expense.data.getString("currency"), expense.data.getLong("amount"));
+                    for (Map.Entry<String, Long> entry : byCur.entrySet()) {
+                        int activePeople = Math.max(1, trip.people());
+                        estimateByCur.merge(entry.getKey(), entry.getValue() / activePeople, Long::sum);
+                    }
+                } catch (Exception ignored) {}
+            }
+            StringBuilder est = new StringBuilder();
+            if (estimateByCur.isEmpty()) {
+                est.append("预计承担 0");
+            } else {
+                est.append("预计承担 ≈ ");
+                int i = 0;
+                for (Map.Entry<String, Long> entry : estimateByCur.entrySet()) {
+                    if (i++ > 0) est.append(" · ");
+                    est.append(Money.format(entry.getValue(), entry.getKey()));
+                }
+            }
+            preview.setText("纳入 " + includedCount + " / " + totalCount + " 笔 · " + est);
+
+            if (listExpanded[0]) {
+                ensureRowsBuilt.run();
+                for (int i = 0; i < displayExpenses.size() && i < rowBoxes.size(); i++) {
+                    LedgerStore.Event expense = displayExpenses.get(i);
+                    CheckBox box = rowBoxes.get(i);
+                    boolean inRange = "all_history".equals(mode) || expense.at >= effectiveAt[0];
+                    box.setEnabled(inRange);
+                    box.setTextColor(inRange ? style.ink : style.muted);
+                    box.setChecked(inRange && !excludedIds.contains(expense.id));
+                }
+            }
+        };
+
+        expandBtn.setOnClickListener(v -> {
+            LedgerStyle.hapticTick(v);
+            listExpanded[0] = !listExpanded[0];
+            listScroll.setVisibility(listExpanded[0] ? View.VISIBLE : View.GONE);
+            dragHint.setVisibility(listExpanded[0] ? View.VISIBLE : View.INVISIBLE);
+            expandBtn.setText(listExpanded[0] ? "收起逐笔勾选 ▴" : "展开逐笔勾选 ▾");
+            updatePreviewAndRows[0].run();
+        });
+
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
+        actLp.topMargin = style.dp(10);
+        Button cancel = style.button("取消", LedgerStyle.Action.QUIET, dialog::dismiss);
+        Button save = style.button("保存规则", LedgerStyle.Action.PRIMARY, () -> {
+            try {
+                String mode = MODES[modeIndex[0]];
+                long eff = "all_history".equals(mode) ? 0L : effectiveAt[0];
+                JSONArray excludedArr = new JSONArray();
+                for (String id : excludedIds) excludedArr.put(id);
+                JSONObject payload = new JSONObject()
+                        .put("target", targetMember)
+                        .put("memberName", targetName)
+                        .put("mode", mode)
+                        .put("effectiveAt", eff)
+                        .put("excluded", excludedArr);
+                store.add(trip.id, "member_policy", payload);
+                LedgerStyle.hapticConfirm(sheet);
+                dialog.dismiss();
+                if (onSaved != null) onSaved.run();
+            } catch (Exception failure) {
+                if (onError != null) onError.accept(failure);
+            }
+        });
+        actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, -2, 1.6f);
+        saveLp.setMarginStart(style.dp(10));
+        actions.addView(save, saveLp);
+        sheet.addView(actions, actLp);
+
+        syncTabs.run();
+        updatePreviewAndRows[0].run();
+        dialog.setContentView(sheet, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog.show();
+        if (window != null) {
+            style.sheet(window);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    /** Vertical drag-to-range-select container modeled after Apple Photos selection sweeping. */
+    private static final class DragSelectContainer extends LinearLayout {
+        private final ScrollView scroller;
+        private final LedgerStyle style;
+        private final List<LedgerStore.Event> expenses;
+        private final List<CheckBox> boxes;
+        private final Set<String> excluded;
+        private final java.util.function.Supplier<String> modeSupplier;
+        private final java.util.function.LongSupplier effectiveSupplier;
+        private final Runnable onChanged;
+        private final int touchSlop;
+        private final Handler autoScrollHandler = new Handler(Looper.getMainLooper());
+
+        private boolean dragActive;
+        private boolean candidateRail;
+        private float downX, downY, lastY;
+        private int anchorIndex = -1, lastRowIndex = -1;
+        private boolean targetChecked;
+        private Set<String> snapshotExcluded = Collections.emptySet();
+        private int scrollStep;
+
+        private final Runnable autoScrollTick = new Runnable() {
+            @Override public void run() {
+                if (!dragActive || scrollStep == 0) return;
+                scroller.smoothScrollBy(0, scrollStep);
+                int idx = rowIndexAt(lastY + scroller.getScrollY() - getTop());
+                if (idx >= 0) applySweepTo(idx);
+                autoScrollHandler.postDelayed(this, 36);
+            }
+        };
+
+        DragSelectContainer(Activity activity, ScrollView scroller, LedgerStyle style,
+                            List<LedgerStore.Event> expenses, List<CheckBox> boxes,
+                            Set<String> excluded, java.util.function.Supplier<String> modeSupplier,
+                            java.util.function.LongSupplier effectiveSupplier, Runnable onChanged) {
+            super(activity);
+            setOrientation(VERTICAL);
+            this.scroller = scroller;
+            this.style = style;
+            this.expenses = expenses;
+            this.boxes = boxes;
+            this.excluded = excluded;
+            this.modeSupplier = modeSupplier;
+            this.effectiveSupplier = effectiveSupplier;
+            this.onChanged = onChanged;
+            this.touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        }
+
+        private boolean isInRange(int index) {
+            if (index < 0 || index >= expenses.size()) return false;
+            return "all_history".equals(modeSupplier.get()) || expenses.get(index).at >= effectiveSupplier.getAsLong();
+        }
+
+        private int rowIndexAt(float localY) {
+            for (int i = 0; i < boxes.size(); i++) {
+                View child = boxes.get(i);
+                if (localY >= child.getTop() && localY <= child.getBottom()) return i;
+            }
+            if (!boxes.isEmpty()) {
+                if (localY < boxes.get(0).getTop()) return 0;
+                if (localY > boxes.get(boxes.size() - 1).getBottom()) return boxes.size() - 1;
+            }
+            return -1;
+        }
+
+        private void beginSweep(int startIndex) {
+            if (!isInRange(startIndex)) return;
+            dragActive = true;
+            anchorIndex = startIndex;
+            lastRowIndex = startIndex;
+            snapshotExcluded = new HashSet<>(excluded);
+            targetChecked = excluded.contains(expenses.get(startIndex).id);
+            scroller.requestDisallowInterceptTouchEvent(true);
+            LedgerStyle.hapticTick(this);
+            applySweepTo(startIndex);
+        }
+
+        private void applySweepTo(int currentIndex) {
+            if (currentIndex < 0 || anchorIndex < 0) return;
+            if (currentIndex != lastRowIndex) {
+                lastRowIndex = currentIndex;
+                LedgerStyle.hapticTick(this);
+            }
+            int lo = Math.min(anchorIndex, currentIndex);
+            int hi = Math.max(anchorIndex, currentIndex);
+            excluded.clear();
+            excluded.addAll(snapshotExcluded);
+            for (int i = lo; i <= hi; i++) {
+                if (!isInRange(i)) continue;
+                String id = expenses.get(i).id;
+                if (targetChecked) excluded.remove(id);
+                else excluded.add(id);
+            }
+            for (int i = 0; i < boxes.size() && i < expenses.size(); i++) {
+                CheckBox box = boxes.get(i);
+                boolean inRange = isInRange(i);
+                box.setChecked(inRange && !excluded.contains(expenses.get(i).id));
+            }
+            onChanged.run();
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                dragActive = false;
+                scrollStep = 0;
+                downX = ev.getX();
+                downY = ev.getY();
+                lastY = downY;
+                // Claim the gesture immediately on the left checkbox rail so ScrollView never steals vertical sweeps.
+                candidateRail = downX <= style.dp(60) && rowIndexAt(downY) >= 0;
+                if (candidateRail) scroller.requestDisallowInterceptTouchEvent(true);
+            } else if (action == MotionEvent.ACTION_MOVE && candidateRail && !dragActive) {
+                float dy = Math.abs(ev.getY() - downY);
+                float dx = Math.abs(ev.getX() - downX);
+                if (dy > touchSlop / 2f || dx > touchSlop / 2f) {
+                    int idx = rowIndexAt(downY);
+                    if (isInRange(idx)) {
+                        beginSweep(idx);
+                        MotionEvent cancelChild = MotionEvent.obtain(ev);
+                        cancelChild.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancelChild);
+                        cancelChild.recycle();
+                        applySweepTo(rowIndexAt(ev.getY()));
+                        return true;
+                    }
+                }
+            } else if (dragActive && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                return onTouchEvent(ev);
+            } else if (!dragActive && candidateRail && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                candidateRail = false;
+                scroller.requestDisallowInterceptTouchEvent(false);
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
+            return dragActive || super.onInterceptTouchEvent(ev);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (!dragActive) return super.onTouchEvent(ev);
+            if (action == MotionEvent.ACTION_MOVE) {
+                lastY = ev.getY();
+                int idx = rowIndexAt(ev.getY());
+                if (idx >= 0) applySweepTo(idx);
+                // Smooth edge auto-scroll when dragging near the top or bottom of the scroll viewport.
+                float viewportY = ev.getY() - scroller.getScrollY();
+                int edge = style.dp(28);
+                int prevStep = scrollStep;
+                if (viewportY < edge) scrollStep = -style.dp(10);
+                else if (viewportY > scroller.getHeight() - edge) scrollStep = style.dp(10);
+                else scrollStep = 0;
+                if (scrollStep != 0 && prevStep == 0) autoScrollHandler.postDelayed(autoScrollTick, 36);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragActive = false;
+                candidateRail = false;
+                scrollStep = 0;
+                autoScrollHandler.removeCallbacks(autoScrollTick);
+                scroller.requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            return true;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            autoScrollHandler.removeCallbacks(autoScrollTick);
+            super.onDetachedFromWindow();
+        }
+    }
+}

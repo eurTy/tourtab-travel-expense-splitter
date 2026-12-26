@@ -40,6 +40,7 @@ final class CashCurrencyStrip extends HorizontalScrollView {
         }
         setClipToOutline(true);
         track = style.choiceTrack();
+        track.setDraggable(false);
         android.graphics.drawable.Drawable pill = track.getBackground();
         track.setBackground(null);
         setBackground(pill);

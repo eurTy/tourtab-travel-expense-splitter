@@ -45,6 +45,15 @@
     <color name="ledger_cash_exchange_fg">#A86210</color>
     <color name="ledger_active_rim">#440F172A</color>
     <color name="ledger_tile_fill">#09334155</color>
+    <color name="ledger_cat_transport">#466FA3</color>
+    <color name="ledger_cat_lodging">#2D7D63</color>
+    <color name="ledger_cat_meals">#B07C3E</color>
+    <color name="ledger_cat_other">#687584</color>
+    <color name="ledger_member_1">#625891</color>
+    <color name="ledger_member_2">#9E5968</color>
+    <color name="ledger_member_3">#667847</color>
+    <color name="ledger_member_4">#85577D</color>
+    <color name="ledger_member_5">#8E5A4C</color>
     <color name="ledger_pressed">#170F172A</color>
     <color name="ledger_photo_backdrop">#090B0E</color>
 </resources>

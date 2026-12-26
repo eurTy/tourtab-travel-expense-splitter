@@ -124,7 +124,8 @@ final class LedgerRevisions {
         LedgerRevisions revisions = new LedgerRevisions(events);
         List<Event> visible = new ArrayList<>();
         for (Event base : events) {
-            if ("edit".equals(base.kind) || "delete".equals(base.kind) || revisions.deleted.contains(base.id)) continue;
+            if ("edit".equals(base.kind) || "delete".equals(base.kind) || "member_policy".equals(base.kind)
+                    || revisions.deleted.contains(base.id)) continue;
             List<Event> changes = revisions.edits.get(key(base.id, base.kind));
             if (changes == null) visible.add(base);
             else try { visible.add(new Resolution(base, changes).current()); }

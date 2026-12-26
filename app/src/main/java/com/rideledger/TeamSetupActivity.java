@@ -32,6 +32,7 @@ import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -198,11 +199,15 @@ public final class TeamSetupActivity extends LedgerActivity {
     }
 
     private void organizing(LedgerStore.Trip current) {
+        List<LedgerStore.HistoricalPeer> pastPeers = store.historicalPeers(this);
         if (current == null) {
             title = input(body, "旅行名称", 80);
             name = input(body, "本人名称", 30);
+            String lastOrg = store.lastOrganizerName();
+            if (!lastOrg.isEmpty() && value(name).isEmpty()) name.setText(lastOrg);
             FormInput.next(title, name);
             showTeamSize();
+            if (!pastPeers.isEmpty()) addHistoricalPeersPicker(pastPeers);
             status = text(body, "", LedgerStyle.LABEL, style.muted);
             button(body, "生成邀请", LedgerStyle.Action.PRIMARY, () -> {
                 try {
@@ -238,6 +243,80 @@ public final class TeamSetupActivity extends LedgerActivity {
             button(body, "令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
         }
         ready = button(body, "开始记账", LedgerStyle.Action.PRIMARY, () -> { selectResult(); finish(); });
+        if (!pastPeers.isEmpty()) {
+            View divider = new View(this);
+            divider.setBackgroundColor(style.divider);
+            LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, style.hairline());
+            divParams.topMargin = dp(16);
+            divParams.bottomMargin = dp(10);
+            body.addView(divider, divParams);
+            text(body, "历史同伴（" + pastPeers.size() + " 位）", LedgerStyle.LABEL, style.muted)
+                    .setTypeface(LedgerStyle.MEDIUM);
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < pastPeers.size(); i++) {
+                LedgerStore.HistoricalPeer p = pastPeers.get(i);
+                if (i > 0) names.append("、");
+                names.append(p.name).append(p.synced ? "（曾同步）" : "");
+            }
+            text(body, names.toString(), LedgerStyle.CAPTION, style.ink);
+            button(body, "与历史同伴快速新建小队", LedgerStyle.Action.OUTLINE, () -> {
+                transport.stop();
+                mode = CREATE;
+                tripId = null;
+                show();
+            });
+        }
+    }
+
+    private void addHistoricalPeersPicker(List<LedgerStore.HistoricalPeer> peers) {
+        TextView heading = text(body, "历史同伴", LedgerStyle.CAPTION, style.muted);
+        heading.setTypeface(LedgerStyle.MEDIUM);
+        heading.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        java.util.Set<String> chosen = new java.util.LinkedHashSet<>();
+        for (LedgerStore.HistoricalPeer peer : peers) {
+            TextView row = style.text(
+                    peer.name + " · " + peer.tripCount + "趟" + (peer.synced ? " · 已同步" : ""),
+                    LedgerStyle.LABEL, style.ink);
+            row.setMinHeight(dp(44));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS);
+            selected.setStroke(Math.max(dp(1), Math.round(1.5f * getResources().getDisplayMetrics().density)), style.primary);
+            android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_selected}, selected);
+            bg.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.CONTROL_RADIUS));
+            row.setBackground(style.ripple(bg, LedgerStyle.CONTROL_RADIUS));
+            row.setFocusable(true);
+            row.setClickable(true);
+            LedgerStyle.pressFeedback(row);
+            row.setOnClickListener(v -> {
+                LedgerStyle.hapticTick(v);
+                boolean next = !chosen.contains(peer.deviceId);
+                if (next && chosen.size() >= Team.MAX_DEVICES - 1) {
+                    LedgerStyle.notice(this, "小队最多 " + Team.MAX_DEVICES + " 人（含本人）");
+                    return;
+                }
+                if (next) chosen.add(peer.deviceId);
+                else chosen.remove(peer.deviceId);
+                row.setSelected(next);
+                row.setTypeface(next ? LedgerStyle.MEDIUM : android.graphics.Typeface.DEFAULT);
+                int targetPeople = Math.max(1, Math.min(Team.MAX_DEVICES, 1 + chosen.size()));
+                if (expected != null) expected.setProgress(targetPeople);
+                if (title != null && value(title).isEmpty() && !chosen.isEmpty()) {
+                    List<String> selectedNames = new ArrayList<>();
+                    for (LedgerStore.HistoricalPeer p : peers) {
+                        if (chosen.contains(p.deviceId)) selectedNames.add(p.name);
+                    }
+                    title.setText("与 " + String.join("、", selectedNames) + " 的旅行");
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.bottomMargin = dp(6);
+            list.addView(row, lp);
+        }
+        body.addView(list, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void showInvitation(LedgerStore.Trip current) {

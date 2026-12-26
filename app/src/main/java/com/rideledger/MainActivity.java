@@ -79,6 +79,7 @@ public final class MainActivity extends LedgerActivity {
     private int screen = TRIPS;
     private TextView syncView;
     private int previousTab = -1;
+    private boolean draggingNav;
     private View bottomBarView;
     private LedgerKeyboard ledgerKeyboard;
     private static final int REQUEST_TEAM = 74;
@@ -116,7 +117,8 @@ public final class MainActivity extends LedgerActivity {
         noteHistory = new NoteHistory(uiPrefs);
         forms = new LedgerForms(this, ledgerActions, currencyHistory, noteHistory, receipts, reviewReader,
                 trip -> afterSave(trip, false), this::error);
-        tripReports = new TripReports(this, store, reviewReader, forms);
+        tripReports = new TripReports(this, store, reviewReader, forms,
+                (trip, hasReceipts) -> backupCoordinator.chooseExportFormat(trip, hasReceipts));
         backupCoordinator = new LedgerBackupCoordinator(this, style, store, this::selectTrip, this::toast, this::error);
         startupPermissionsInFlight = state != null && state.getBoolean("startupPermissionsInFlight");
         backupCoordinator.restoreState(state);
@@ -288,8 +290,7 @@ public final class MainActivity extends LedgerActivity {
             if (syncBadge != null) {
                 boolean pending = state.pending > 0;
                 if (screen == TRIPS) {
-                    syncBadge.setVisibility(pending ? View.VISIBLE : View.GONE);
-                    syncBadge.setText(String.valueOf(state.pending));
+                    // On Trips screen, the badge beside 邀请同伴 displays historical teammates count, never pending sync count.
                 } else {
                     syncBadge.setForeground(null);
                     int dotColor;
@@ -448,6 +449,26 @@ public final class MainActivity extends LedgerActivity {
         navItem(bar, "记账", QUICK, R.drawable.ic_ledger_receipt);
         navItem(bar, "复盘", REVIEW, R.drawable.ic_ledger_book);
         navItem(bar, "旅行", TRIPS, R.drawable.ic_ledger_trip);
+        bar.setOnDragPreview(index -> {
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                TextView item = (TextView) bar.getChildAt(i);
+                int tint = i == index ? style.primary : style.muted;
+                item.setTextColor(tint);
+                for (android.graphics.drawable.Drawable d : item.getCompoundDrawablesRelative()) {
+                    if (d != null) d.setTint(tint);
+                }
+            }
+        }, () -> {
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                TextView item = (TextView) bar.getChildAt(i);
+                int tint = i == screen ? style.primary : style.muted;
+                item.setTextColor(tint);
+                for (android.graphics.drawable.Drawable d : item.getCompoundDrawablesRelative()) {
+                    if (d != null) d.setTint(tint);
+                }
+            }
+        });
+        bar.setBeforeDragCommit(() -> draggingNav = true);
         if (previousTab >= 0) bar.select(previousTab);
         bar.select(screen);
         return bar;
@@ -478,8 +499,9 @@ public final class MainActivity extends LedgerActivity {
         item.setOnClickListener(v -> {
             if (target != screen) {
                 LedgerStyle.hapticTick(v);
-                previousTab = screen;
+                previousTab = draggingNav ? -1 : screen;
             }
+            draggingNav = false;
             boolean enteringLedger = target == QUICK && screen != QUICK;
             screen = target;
             render();
@@ -545,9 +567,11 @@ public final class MainActivity extends LedgerActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setVerticalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(dp(28));
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
-        cards.setPadding(inset, dp(4), inset, dp(12));
+        cards.setPadding(inset, dp(4), inset, dp(22));
         cards.setClipToPadding(false);
         cards.setClipChildren(false);
         scroll.addView(cards);
@@ -592,7 +616,7 @@ public final class MainActivity extends LedgerActivity {
         TripToolbar tools = new TripToolbar(this, style, inset);
         toolHost.addView(tools);
         LinearLayout.LayoutParams docked = new LinearLayout.LayoutParams(-1, -2);
-        docked.topMargin = dp(getResources().getConfiguration().screenHeightDp < 690 ? 6 : compactTripList ? 10 : 16);
+        docked.topMargin = dp(getResources().getConfiguration().screenHeightDp < 690 ? 6 : compactTripList ? 10 : 8);
         area.addView(toolHost, docked);
         LedgerStore.Trip current = currentTripId == null ? null : store.getTrip(currentTripId);
         LinearLayout storage = tools.group("备份与管理");
@@ -609,15 +633,19 @@ public final class MainActivity extends LedgerActivity {
         if (Build.VERSION.SDK_INT >= 29) {
             LinearLayout team = tools.group("同行与同步");
             tools.action(team, R.drawable.ic_ledger_join, "加入小队旅行", null, () -> openTeam(TeamSetupActivity.JOIN, null));
-            if (current != null && current.team != null && current.people() > 1 && store.teamReady(current)) {
-                syncBadge = style.text("", 13, style.muted);
-                syncBadge.setTypeface(LedgerStyle.MEDIUM);
-                syncBadge.setPadding(dp(4), 0, dp(4), 0);
-                syncBadge.setVisibility(View.GONE);
-                tools.action(team, R.drawable.ic_ledger_invite, "邀请同伴", syncBadge,
-                        () -> openTeam(TeamSetupActivity.INVITE, current.id));
-                updateSync();
-            } else if (current != null && current.team != null && !store.teamReady(current)) {
+            List<LedgerStore.HistoricalPeer> historyPeers = store.historicalPeers(this);
+            boolean canInviteCurrent = current != null && current.team != null && current.people() > 1 && store.teamReady(current);
+            if (canInviteCurrent || !historyPeers.isEmpty()) {
+                TextView historyCount = style.text(historyPeers.isEmpty() ? "" : String.valueOf(historyPeers.size()), 13, style.muted);
+                historyCount.setTypeface(LedgerStyle.MEDIUM);
+                historyCount.setPadding(dp(4), 0, dp(4), 0);
+                historyCount.setVisibility(historyPeers.isEmpty() ? View.GONE : View.VISIBLE);
+                historyCount.setContentDescription(historyPeers.isEmpty() ? null : "历史同伴 " + historyPeers.size() + " 位");
+                tools.action(team, R.drawable.ic_ledger_invite, "邀请同伴", historyCount,
+                        () -> openTeam(canInviteCurrent ? TeamSetupActivity.INVITE : TeamSetupActivity.CREATE,
+                                canInviteCurrent ? current.id : null));
+            }
+            if (current != null && current.team != null && !store.teamReady(current)) {
                 tools.action(team, R.drawable.ic_ledger_seats, "查看登记进度", null,
                         () -> openTeam(TeamSetupActivity.JOIN, current.id));
             }
@@ -627,28 +655,97 @@ public final class MainActivity extends LedgerActivity {
     private void manageSeats(LedgerStore.Trip trip) {
         try {
             JSONArray seats = store.teamSeats(trip.id);
-            List<Integer> occupiedSlots = new ArrayList<>();
-            List<String> labels = new ArrayList<>();
+            java.util.Set<Integer> occupiedSet = new HashSet<>();
             for (int i = 0; i < seats.length(); i++) {
-                JSONObject seat = seats.getJSONObject(i);
-                int slot = seat.optInt("seat", -1);
-                if (slot <= 0) continue;
-                String member = seat.optString("member");
-                String label = trip.nameOf(member) + "（席位 " + (slot + 1) + "）";
-                occupiedSlots.add(slot);
-                labels.add(label);
+                occupiedSet.add(seats.getJSONObject(i).optInt("seat", -1));
             }
-            if (occupiedSlots.isEmpty()) {
-                toast("暂无已登记的队友席位");
+            boolean hasOtherBound = seats.length() > 1;
+            List<Integer> slots = new ArrayList<>();
+            List<Boolean> occupiedFlags = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            for (int slot = 1; slot < trip.people(); slot++) {
+                boolean occupied = occupiedSet.contains(slot);
+                String member = trip.member(slot);
+                String name = trip.nameOf(member);
+                slots.add(slot);
+                occupiedFlags.add(occupied);
+                if (occupied) {
+                    labels.add(name + "（席位 " + (slot + 1) + " · 已绑定 · 点按管理）");
+                } else {
+                    labels.add(name + "（席位 " + (slot + 1) + " · 空席位 · " + (hasOtherBound ? "点按设起点" : "点按管理") + "）");
+                }
+            }
+            if (slots.isEmpty()) {
+                toast("当前为单人账本，无多余席位");
                 return;
             }
-            AlertDialog picker = new AlertDialog.Builder(this).setTitle("释放队友席位（换机重绑）")
-                    .setItems(labels.toArray(new String[0]), (dialog, index) -> confirmReleaseSeat(trip, occupiedSlots.get(index), labels.get(index)))
+            AlertDialog picker = new AlertDialog.Builder(this).setTitle("管理小队席位")
+                    .setItems(labels.toArray(new String[0]), (dialog, index) -> {
+                        int slot = slots.get(index);
+                        String member = trip.member(slot);
+                        String label = trip.nameOf(member) + "（席位 " + (slot + 1) + "）";
+                        showSeatActions(trip, slot, member, label, occupiedFlags.get(index), hasOtherBound);
+                    })
                     .setNegativeButton("关闭", null).show();
             style.alertActions(picker, LedgerStyle.Action.OUTLINE);
         } catch (JSONException failure) {
             error(failure);
         }
+    }
+
+    private void showSeatActions(LedgerStore.Trip trip, int slot, String member, String label,
+                                 boolean occupied, boolean hasOtherBound) {
+        List<String> items = new ArrayList<>();
+        List<Runnable> handlers = new ArrayList<>();
+        if (trip.team != null) {
+            items.add("设置分摊起点（半途加入）");
+            handlers.add(() -> MidTripJoinSheet.show(this, store, trip, member, () -> {
+                toast("已更新 " + trip.nameOf(member) + " 的分摊起点");
+                render();
+                startSelectedSync();
+                teamTransport.recordsChanged();
+            }, this::error));
+        }
+        if (occupied) {
+            items.add("释放该席位（换机接管）");
+            handlers.add(() -> confirmReleaseSeat(trip, slot, label));
+        } else {
+            items.add(hasOtherBound ? "删除空席位（当前不可缩减）" : "删除空席位并重算数据");
+            handlers.add(() -> confirmRemoveEmptySeat(trip, slot, hasOtherBound));
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(label)
+                .setItems(items.toArray(new String[0]), (d, which) -> handlers.get(which).run())
+                .setNegativeButton("取消", null).show();
+        style.alertActions(dialog, LedgerStyle.Action.OUTLINE);
+    }
+
+    private void confirmRemoveEmptySeat(LedgerStore.Trip trip, int seatIndex, boolean hasOtherBound) {
+        if (hasOtherBound) {
+            AlertDialog notice = new AlertDialog.Builder(this).setTitle("暂无法删减空席位")
+                    .setMessage("当前已有其他已绑定队友设备，直接缩减人数会使已绑定队友的小队校验指纹变化并中断同步。\n\n如需让队友换机，请点击对应已绑定席位执行「释放」。")
+                    .setPositiveButton("知道了", null).show();
+            style.alertActions(notice, LedgerStyle.Action.OUTLINE);
+            return;
+        }
+        String label = trip.nameOf(trip.member(seatIndex)) + "（席位 " + (seatIndex + 1) + "）";
+        boolean toSolo = trip.people() - 1 == 1;
+        String detail = toSolo
+                ? "删除后本旅行将变为单人账本：此前记录的共同支出会自动归为本人承担（总支出与现金余额不变，小队结算自动归零），并可直接查看统计报告，无需同步。"
+                : "删除后小队总人数将从 " + trip.people() + " 人调整为 " + (trip.people() - 1) + " 人，平摊支出会自动按新人数重算。";
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除空席位 " + label + "？")
+                .setMessage(detail)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认删除", (d, w) -> {
+                    try {
+                        store.removeEmptySeat(trip, seatIndex);
+                        toast(toSolo ? "已删除空席位，已转为单人账本" : "已删除空席位并更新小队人数");
+                        render();
+                        startSelectedSync();
+                    } catch (Exception failure) {
+                        error(failure);
+                    }
+                }).show();
+        style.alertActions(confirm, LedgerStyle.Action.DANGER);
     }
 
     private void confirmReleaseSeat(LedgerStore.Trip trip, int seatIndex, String label) {
@@ -1006,8 +1103,8 @@ public final class MainActivity extends LedgerActivity {
         int position = first == null ? 0 : reviewPanel.getFirstVisiblePosition();
         int offset = first == null ? 0 : first.getTop();
         long latest = Math.max(confirmed, teamTransport.syncState().confirmedThrough);
-        reviewPanel = new ReviewPanel(this, trip.name, review, recordFilter, latest, true,
-                currencyHistory.quickDefault(trip.id), new ReviewPanel.Actions() {
+        reviewPanel = new ReviewPanel(this, trip.name, trip.id, review, recordFilter, latest, true,
+                LedgerCurrencyRates.baseCurrency(uiPrefs), new ReviewPanel.Actions() {
             @Override public void filter(String key) { recordFilter = key; }
             @Override public void openAll() { openRecords(trip, review); }
             @Override public void reconnect() {

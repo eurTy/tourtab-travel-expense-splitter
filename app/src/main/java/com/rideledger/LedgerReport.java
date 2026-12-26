@@ -71,10 +71,14 @@ final class LedgerReport {
     final List<LedgerReview.Row> records;
     final LedgerSettlement settlement;
     final boolean financialConflict;
+    final int memberCount, currencyCount;
+    final Map<String, LedgerTotals.MemberPolicy> memberPolicies;
 
     private LedgerReport(String tripName, String members, String period, String generatedAt,
                          List<Section> sections, List<LedgerReview.Row> records,
-                         LedgerSettlement settlement, boolean financialConflict) {
+                         LedgerSettlement settlement, boolean financialConflict,
+                         int memberCount, int currencyCount,
+                         Map<String, LedgerTotals.MemberPolicy> memberPolicies) {
         this.tripName = tripName;
         this.members = members;
         this.period = period;
@@ -83,6 +87,9 @@ final class LedgerReport {
         this.records = Collections.unmodifiableList(records);
         this.settlement = settlement;
         this.financialConflict = financialConflict;
+        this.memberCount = memberCount;
+        this.currencyCount = currencyCount;
+        this.memberPolicies = Collections.unmodifiableMap(new HashMap<>(memberPolicies));
     }
 
     static LedgerReport from(LedgerStore.Snapshot snapshot) {
@@ -125,7 +132,7 @@ final class LedgerReport {
                             long payment = payments.minor(member);
                             if (payment > 0) add(paid, member, payments.currencyOf(member, code), payment);
                         }
-                        JSONObject sharesObj = data.optJSONObject("shares");
+                        JSONObject sharesObj = summary.effectiveShares.getOrDefault(row.id, data.optJSONObject("shares"));
                         List<String> splitParts = new ArrayList<>();
                         Map<String, Map<String, Long>> memberShares = new HashMap<>();
                         for (String cur : totals.keySet()) {
@@ -145,12 +152,13 @@ final class LedgerReport {
                         if (!"personal".equals(data.optString("mode")) && !splitParts.isEmpty())
                             records.set(index, withSplit(row, String.join(" / ", splitParts)));
                     } else {
+                        JSONObject effective = summary.effectiveShares.get(row.id);
                         List<String> split = new ArrayList<>();
                         for (int i = 0; i < trip.people(); i++) {
                             String member = trip.member(i);
                             long payment = payments.minor(member);
                             if (payment > 0) add(paid, member, code, payment);
-                            long share = share(trip, data, member, i);
+                            long share = effective != null ? effective.optLong(member) : share(trip, data, member, i);
                             if (share == 0) continue;
                             add(shares, member, code, share);
                             split.add(trip.nameOf(member) + " " + Money.amountText(share, code));
@@ -256,9 +264,12 @@ final class LedgerReport {
             String first = day(records.get(records.size() - 1)), last = day(records.get(0));
             period = first.equals(last) ? first : first + " 至 " + last;
         }
+        java.util.Set<String> currencySet = new java.util.TreeSet<>(spending.values.keySet());
+        currencySet.addAll(review.cashTotal.keySet());
         String generated = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date());
         return new LedgerReport(trip.name, String.join("、", memberNames), period, generated, sections, records,
-                review.settlementAmounts, review.financialConflict);
+                review.settlementAmounts, review.financialConflict, trip.people(), currencySet.size(),
+                summary.memberPolicies);
     }
 
     private static Map<String, Long> cash(LedgerStore.Trip trip, LedgerStore.Summary summary, String member, int index) {

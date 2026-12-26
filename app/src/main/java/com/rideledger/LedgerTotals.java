@@ -2,25 +2,127 @@ package com.rideledger;
 
 import com.rideledger.LedgerStore.Event;
 import com.rideledger.LedgerStore.Summary;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Replays a stable ledger snapshot without accessing SQLite or the UI. */
 final class LedgerTotals {
+    /** Immutable mid-trip join AA participation rule resolved deterministically from append-only events. */
+    static final class MemberPolicy {
+        final String eventId;
+        final String target;
+        final String mode; // "after_join", "from_time", "all_history"
+        final long effectiveAt;
+        final long at;
+        final Set<String> excluded;
+        final String memberName;
+
+        MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
+                     Set<String> excluded, String memberName) {
+            this.eventId = eventId;
+            this.target = target;
+            this.mode = mode;
+            this.effectiveAt = effectiveAt;
+            this.at = at;
+            this.excluded = Collections.unmodifiableSet(new HashSet<>(excluded));
+            this.memberName = memberName == null ? "" : memberName;
+        }
+
+        boolean participates(Event expense) {
+            if ("all_history".equals(mode)) return !excluded.contains(expense.id);
+            return expense.at >= effectiveAt && !excluded.contains(expense.id);
+        }
+    }
+
+    static Map<String, MemberPolicy> extractPolicies(List<Event> all) {
+        List<Event> policyEvents = new ArrayList<>();
+        for (Event event : all) {
+            if ("member_policy".equals(event.kind)) policyEvents.add(event);
+        }
+        policyEvents.sort(Comparator.comparingLong((Event e) -> e.at).thenComparing(e -> e.id));
+        Map<String, MemberPolicy> active = new HashMap<>();
+        for (Event event : policyEvents) {
+            JSONObject d = event.data;
+            String target = d.optString("target");
+            String mode = d.optString("mode");
+            if (target.isEmpty() || mode.isEmpty()) continue;
+            long effectiveAt = d.optLong("effectiveAt", 0L);
+            Set<String> excluded = new HashSet<>();
+            JSONArray excludedArray = d.optJSONArray("excluded");
+            if (excludedArray != null) {
+                for (int i = 0; i < excludedArray.length(); i++) {
+                    String id = excludedArray.optString(i);
+                    if (!id.isEmpty()) excluded.add(id);
+                }
+            }
+            active.put(target, new MemberPolicy(event.id, target, mode, effectiveAt, event.at,
+                    excluded, d.optString("memberName", "")));
+        }
+        return active;
+    }
+
+    static JSONObject projectSharesObject(Event event, JSONObject originalShares, boolean multiCurrency,
+                                          Map<String, MemberPolicy> policies) throws JSONException {
+        if (policies == null || policies.isEmpty() || !"expense".equals(event.kind)) return originalShares;
+        if (!"shared".equals(event.data.optString("mode"))) return originalShares;
+        if (!multiCurrency) {
+            return reSplitSingleObject(event, originalShares, policies);
+        }
+        JSONObject result = new JSONObject();
+        Iterator<String> curs = originalShares.keys();
+        while (curs.hasNext()) {
+            String cur = curs.next();
+            result.put(cur, reSplitSingleObject(event, originalShares.getJSONObject(cur), policies));
+        }
+        return result;
+    }
+
+    private static JSONObject reSplitSingleObject(Event event, JSONObject shares,
+                                                  Map<String, MemberPolicy> policies) throws JSONException {
+        List<String> allKeys = new ArrayList<>();
+        List<String> eligible = new ArrayList<>();
+        long total = 0L;
+        Iterator<String> keys = shares.keys();
+        while (keys.hasNext()) {
+            String member = keys.next();
+            allKeys.add(member);
+            total += shares.getLong(member);
+            MemberPolicy policy = policies.get(member);
+            if (policy == null || policy.participates(event)) eligible.add(member);
+        }
+        if (eligible.isEmpty() || eligible.size() == allKeys.size()) return shares;
+        JSONObject projected = new JSONObject();
+        int n = eligible.size();
+        long base = total / n;
+        long rem = total % n;
+        for (int i = 0; i < n; i++) {
+            projected.put(eligible.get(i), base + (i < rem ? 1L : 0L));
+        }
+        return projected;
+    }
+
     static Summary calculate(boolean team, List<Event> all) {
         Summary summary = new Summary();
+        Map<String, MemberPolicy> policies = team ? extractPolicies(all) : Collections.emptyMap();
+        summary.memberPolicies.putAll(policies);
         for (Event event : LedgerRevisions.visibleRecords(all)) {
             JSONObject d = event.data;
             Changes changes = new Changes();
             try {
                 if (team) {
-                    summarizeTeam(summary, event, changes);
+                    summarizeTeam(summary, event, changes, policies);
                     changes.commit();
                     summary.visible.add(event);
                     continue;
@@ -64,7 +166,8 @@ final class LedgerTotals {
         return summary;
     }
 
-    private static void summarizeTeam(Summary summary, Event event, Changes changes) throws JSONException {
+    private static void summarizeTeam(Summary summary, Event event, Changes changes,
+                                      Map<String, MemberPolicy> policies) throws JSONException {
         JSONObject d = event.data;
         if ("exchange".equals(event.kind)) {
             Map<String, Long> cash = summary.teamCash.computeIfAbsent(d.getString("person"), id -> new HashMap<>());
@@ -93,20 +196,22 @@ final class LedgerTotals {
                     changes.add(summary.teamCash.computeIfAbsent(member, id -> new HashMap<>()), payCur, -paid);
                     changes.add(summary.teamNet.computeIfAbsent(member, id -> new HashMap<>()), payCur, paid);
                 }
-                JSONObject shares = d.getJSONObject("shares");
+                JSONObject shares = projectSharesObject(event, d.getJSONObject("shares"),
+                        payments.isMultiCurrency(), policies);
+                if (shares != d.getJSONObject("shares")) summary.effectiveShares.put(event.id, shares);
                 if (payments.isMultiCurrency()) {
-                    java.util.Iterator<String> curs = shares.keys();
+                    Iterator<String> curs = shares.keys();
                     while (curs.hasNext()) {
                         String cur = curs.next();
                         JSONObject curShares = shares.getJSONObject(cur);
-                        java.util.Iterator<String> keys = curShares.keys();
+                        Iterator<String> keys = curShares.keys();
                         while (keys.hasNext()) {
                             String member = keys.next();
                             changes.add(summary.teamNet.computeIfAbsent(member, id -> new HashMap<>()), cur, -curShares.getLong(member));
                         }
                     }
                 } else {
-                    java.util.Iterator<String> keys = shares.keys();
+                    Iterator<String> keys = shares.keys();
                     while (keys.hasNext()) {
                         String member = keys.next();
                         changes.add(summary.teamNet.computeIfAbsent(member, id -> new HashMap<>()), currency, -shares.getLong(member));

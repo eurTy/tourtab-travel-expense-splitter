@@ -127,6 +127,7 @@ final class SettlementSheet {
             debts = settlement.convert(currency, usedQuotes);
         }
         catch (IllegalArgumentException invalid) { showError(invalid.getMessage()); return; }
+        LedgerCurrencyRates.saveQuotes(LedgerCurrencyRates.prefs(activity), tripId, currency, usedQuotes);
         if (onConverted != null) onConverted.accept(currency, new LinkedHashMap<>(usedQuotes));
 
         TextView title = style.heading("结算结果", LedgerStyle.LABEL);
@@ -170,14 +171,20 @@ final class SettlementSheet {
         required.remove(nextCode);
         if (nextCode.isEmpty()) required.clear();
         if (nextCode.equals(targetCode) && required.equals(inputs.keySet())) return;
-        Map<String, String> previous = nextCode.equals(targetCode) ? quotes() : Collections.emptyMap();
+        Map<String, String> previous = nextCode.equals(targetCode) ? quotes()
+                : LedgerCurrencyRates.savedQuotes(LedgerCurrencyRates.prefs(activity), tripId, nextCode);
         targetCode = nextCode;
         rates.removeAllViews();
         inputs.clear();
         EditText prior = target;
         prior.setNextFocusForwardId(View.NO_ID);
         for (String source : required) {
-            EditText input = rateRow(source, previous.getOrDefault(source, ""));
+            String initial = previous.getOrDefault(source, "");
+            if (initial.isEmpty()) {
+                String ref = LedgerCurrencyRates.referenceQuote(targetCode, source);
+                if (ref != null) initial = ref;
+            }
+            EditText input = rateRow(source, initial);
             inputs.put(source, input);
             FormInput.next(prior, input);
             prior = input;

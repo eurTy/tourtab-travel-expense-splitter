@@ -200,7 +200,6 @@ final class QuickEntryPanel extends LinearLayout {
         payerRow.setOrientation(HORIZONTAL);
         payerRow.setGravity(Gravity.CENTER_VERTICAL);
         payerRow.setBaselineAligned(false);
-        payerRow.setFocusable(true);
         payerRow.setPadding(0, dp(2), 0, dp(2));
         paymentCaption = style.text("付款人", LedgerStyle.LABEL, style.muted);
         paymentCaption.setIncludeFontPadding(false);
@@ -208,15 +207,20 @@ final class QuickEntryPanel extends LinearLayout {
         payerBadge = style.text("", LedgerStyle.LABEL, style.title);
         payerBadge.setTypeface(LedgerStyle.MEDIUM);
         payerBadge.setIncludeFontPadding(false);
-        payerBadge.setBackground(style.glass(LedgerStyle.PILL_RADIUS));
+        payerBadge.setGravity(Gravity.CENTER_VERTICAL);
+        payerBadge.setMinHeight(dp(44));
+        payerBadge.setBackground(new android.graphics.drawable.InsetDrawable(
+                style.ripple(style.glass(LedgerStyle.PILL_RADIUS), LedgerStyle.PILL_RADIUS), 0, dp(5), 0, dp(5)));
         payerBadge.setPaddingRelative(dp(13), dp(7), dp(11), dp(7));
-        LedgerStyle.pressFeedback(payerRow);
+        payerBadge.setFocusable(true);
+        payerBadge.setClickable(true);
+        LedgerStyle.pressFeedback(payerBadge);
         payerBadge.setMaxLines(1);
         payerBadge.setEllipsize(TextUtils.TruncateAt.END);
         LayoutParams badgeParams = new LayoutParams(-2, -2);
         badgeParams.setMarginStart(dp(10));
         payerRow.addView(payerBadge, badgeParams);
-        payerRow.setOnClickListener(v -> {
+        payerBadge.setOnClickListener(v -> {
             LedgerStyle.hapticTick(v);
             List<String> choices = new ArrayList<>(this.trip.people() + 1);
             for (int i = 0; i < this.trip.people(); i++) {
@@ -265,6 +269,11 @@ final class QuickEntryPanel extends LinearLayout {
         splitTrack.addView(splitShared, new LayoutParams(0, -2, 1));
         splitTrack.addView(splitPersonal, new LayoutParams(0, -2, 1));
         splitTrack.addView(splitCustom, new LayoutParams(0, -2, 1));
+        splitTrack.setOnDragPreview(index -> {
+            styleSegment(splitShared, index == 0);
+            styleSegment(splitPersonal, index == 1);
+            styleSegment(splitCustom, index == 2);
+        }, this::updatePaymentSummary);
         paymentControl.addView(splitTrack, fullWidth(0));
         entryCard.addView(paymentControl, fullWidth(LedgerStyle.CONTROL_GAP));
         updateAmountDisplay();
@@ -294,7 +303,8 @@ final class QuickEntryPanel extends LinearLayout {
                 chip.setCompoundDrawablePadding(dp(5));
                 chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(style.ink));
             }
-            GradientDrawable selected = style.rounded(style.primary, 0, LedgerStyle.PILL_RADIUS);
+            GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS);
+            selected.setStroke(Math.max(dp(1), Math.round(1.5f * getResources().getDisplayMetrics().density)), style.ink);
             android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
             faces.addState(new int[]{android.R.attr.state_selected}, selected);
             faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
@@ -333,7 +343,7 @@ final class QuickEntryPanel extends LinearLayout {
             currency.setEnabled(!submitting && (payments == null || !payments.isMultiCurrency()));
             note.setEnabled(!submitting);
             for (int i = 0; i < categoryChips.getChildCount(); i++) categoryChips.getChildAt(i).setEnabled(!submitting);
-            payerRow.setEnabled(!submitting);
+            payerBadge.setEnabled(!submitting);
             splitShared.setEnabled(!submitting);
             splitPersonal.setEnabled(!submitting);
             splitCustom.setEnabled(!submitting);
@@ -629,10 +639,9 @@ final class QuickEntryPanel extends LinearLayout {
             TextView chip = (TextView) categoryChips.getChildAt(i);
             boolean active = chip.getTag() == current;
             chip.setSelected(active);
-            int color = active ? style.onPrimary : style.ink;
-            chip.setTextColor(color);
+            chip.setTextColor(style.ink);
             chip.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
-            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(color));
+            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(style.ink));
         }
     }
 
@@ -754,7 +763,7 @@ final class QuickEntryPanel extends LinearLayout {
         payerBadge.setCompoundDrawablesRelative(null, null, arrow, null);
         payerBadge.setCompoundDrawablePadding(dp(4));
         payerBadge.setTextColor(style.title);
-        payerRow.setContentDescription("付款人，" + person + "，点按切换");
+        payerBadge.setContentDescription("付款人，" + person + "，点按切换");
         String personalOption = payments == null ? "仅付款人" : "各自承担";
         splitPersonal.setText(personalOption);
         splitPersonal.setContentDescription("分摊方式，" + personalOption);

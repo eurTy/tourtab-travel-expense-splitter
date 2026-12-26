@@ -24,15 +24,19 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.List;
+import java.util.TreeMap;
 
 /** Review UI renders a snapshot and reports actions. It never opens the database. */
 final class ReviewPanel extends ListView {
@@ -52,14 +56,15 @@ final class ReviewPanel extends ListView {
     private static final int PREVIEW_SIZE = 5;
     private static final int EMPTY_STATE_TEXT_SIZE = 15;
     private static final int RECORD_RADIUS = LedgerStyle.CONTROL_RADIUS;
-    private static final String[] KEYS = {"all", "shared", LedgerReview.CASH_FILTER, "exchange"};
-    private static final String[] LABELS = {"全部", "共同支出", LedgerReview.CASH_LABEL, "换汇记录"};
+    private static final String[] KEYS = {"all", "expense", LedgerReview.CASH_FILTER, "exchange"};
+    private static final String[] LABELS = {"全部", "支出", "入账", "换汇"};
 
     private final LedgerReview model;
     private final boolean editable;
     private final LedgerStyle style;
     private final SimpleDateFormat checkTime = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
     private final Actions actions;
+    private final LedgerCurrencyRates.Config rateConfig;
     private final TextView count;
     private final TextView pullIndicator;
     final TextView syncStatus;
@@ -82,12 +87,32 @@ final class ReviewPanel extends ListView {
 
     ReviewPanel(Context context, String tripName, LedgerReview model, String initialFilter,
                 long confirmedThrough, boolean editable, String preferredCurrency, Actions actions) {
+        this(context, tripName, "", model, initialFilter, confirmedThrough, editable, preferredCurrency, actions);
+    }
+
+    ReviewPanel(Context context, String tripName, String tripId, LedgerReview model, String initialFilter,
+                long confirmedThrough, boolean editable, String preferredCurrency, Actions actions) {
         super(context);
         style = new LedgerStyle(context);
         this.model = model;
         this.editable = editable;
         this.actions = actions;
         this.confirmedThrough = confirmedThrough;
+        Set<String> allCurrencies = new LinkedHashSet<>(model.cashTotal.keySet());
+        for (LedgerReview.Row r : model.records) {
+            if (!"expense".equals(r.event.kind)) continue;
+            try {
+                ExpensePayments p = ExpensePayments.read(r.event.data);
+                if (p.isMultiCurrency()) allCurrencies.addAll(p.totalsByCurrency().keySet());
+                else {
+                    String c = r.event.data.optString("currency");
+                    if (!c.isEmpty()) allCurrencies.add(c);
+                }
+            } catch (Exception ignored) {}
+        }
+        String basePref = (preferredCurrency != null && !preferredCurrency.isEmpty())
+                ? preferredCurrency : LedgerCurrencyRates.baseCurrency(LedgerCurrencyRates.prefs(context));
+        rateConfig = LedgerCurrencyRates.resolve(LedgerCurrencyRates.prefs(context), tripId, basePref, allCurrencies);
         int inset = style.contentInset(style.windowWidth(), LedgerStyle.PAGE_INSET, LedgerStyle.FORM_MAX_WIDTH);
         setDivider(null);
         setVerticalScrollBarEnabled(false);
@@ -120,7 +145,97 @@ final class ReviewPanel extends ListView {
         }
         LinearLayout spending = style.sectionCard(header, "总支出", summaryMeta);
         if (model.hasSpending) {
-            style.spendingTotals(spending, model.spending.split("、"), preferredCurrency);
+            String[] origTokens = model.spending.split("、");
+            if (rateConfig.conversion != null && origTokens.length > 1) {
+                Map<String, BigInteger> spentMinor = new TreeMap<>();
+                for (LedgerReview.Row r : model.records) {
+                    if (!"expense".equals(r.event.kind)) continue;
+                    try {
+                        ExpensePayments p = ExpensePayments.read(r.event.data);
+                        if (p.isMultiCurrency()) {
+                            for (Map.Entry<String, Long> e : p.totalsByCurrency().entrySet()) {
+                                spentMinor.merge(e.getKey(), BigInteger.valueOf(e.getValue()), BigInteger::add);
+                            }
+                        } else {
+                            String c = r.event.data.optString("currency");
+                            long a = r.event.data.optLong("amount");
+                            if (!c.isEmpty() && a > 0) spentMinor.merge(c, BigInteger.valueOf(a), BigInteger::add);
+                        }
+                    } catch (Exception ignored) {}
+                }
+                Map<String, BigInteger> convSpent = rateConfig.conversion.convertColumn(spentMinor);
+                BigInteger baseTotal = convSpent.get(rateConfig.baseCurrency);
+                if (baseTotal != null) {
+                    java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0",
+                            java.text.DecimalFormatSymbols.getInstance(Locale.US));
+                    int sc = Money.scale(rateConfig.baseCurrency);
+                    df.setMinimumFractionDigits(sc);
+                    df.setMaximumFractionDigits(sc);
+                    String heroStr = df.format(new BigDecimal(baseTotal, sc)) + " " + rateConfig.baseCurrency;
+                    List<String> combined = new ArrayList<>();
+                    combined.add(heroStr);
+                    for (String tok : origTokens) {
+                        if (tok.endsWith(" " + rateConfig.baseCurrency)) {
+                            combined.add(tok.replace(" " + rateConfig.baseCurrency, "") + " " + rateConfig.baseCurrency);
+                        } else {
+                            combined.add(tok);
+                        }
+                    }
+                    // Render hero converted total + compact 2-col original breakdown.
+                    TextView hero = style.text(style.styledMoney(heroStr.replace(' ', '\u00a0'), 0.86f, 0.56f),
+                            28, style.title);
+                    hero.setFontFeatureSettings("tnum");
+                    hero.setTypeface(Typeface.DEFAULT_BOLD);
+                    hero.setIncludeFontPadding(false);
+                    LinearLayout heroRow = new LinearLayout(context);
+                    heroRow.setOrientation(LinearLayout.HORIZONTAL);
+                    heroRow.setGravity(Gravity.CENTER_VERTICAL);
+                    heroRow.setPadding(0, dp(4), 0, dp(6));
+                    heroRow.addView(hero, new LinearLayout.LayoutParams(0, -2, 1));
+                    spending.addView(heroRow, new LinearLayout.LayoutParams(-1, -2));
+                    style.divider(spending);
+                    String[] origSorted = new TreeMap<>(spentMinor).entrySet().stream()
+                            .map(e -> {
+                                java.text.DecimalFormat f = new java.text.DecimalFormat("#,##0",
+                                        java.text.DecimalFormatSymbols.getInstance(Locale.US));
+                                int s = Money.scale(e.getKey());
+                                f.setMinimumFractionDigits(s);
+                                f.setMaximumFractionDigits(s);
+                                return f.format(new BigDecimal(e.getValue(), s)) + " " + e.getKey();
+                            }).toArray(String[]::new);
+                    android.widget.GridLayout grid = new android.widget.GridLayout(context);
+                    grid.setColumnCount(2);
+                    grid.setPadding(0, dp(6), 0, dp(4));
+                    for (int i = 0; i < origSorted.length; i++) {
+                        String raw = origSorted[i];
+                        int spIdx = raw.lastIndexOf(' ');
+                        String num = spIdx > 0 ? raw.substring(0, spIdx) : raw;
+                        String code = spIdx > 0 ? raw.substring(spIdx + 1) : "";
+                        LinearLayout cell = new LinearLayout(context);
+                        cell.setOrientation(LinearLayout.HORIZONTAL);
+                        cell.setGravity(Gravity.CENTER_VERTICAL);
+                        cell.setPadding(i % 2 == 1 ? dp(10) : 0, dp(3), i % 2 == 0 ? dp(10) : 0, dp(3));
+                        cell.addView(style.text(code, 12, style.muted), new LinearLayout.LayoutParams(-2, -2));
+                        TextView val = style.text(style.styledDecimal(num, 0.88f), 14, style.title);
+                        val.setTypeface(LedgerStyle.MEDIUM);
+                        val.setFontFeatureSettings("tnum");
+                        val.setGravity(Gravity.END);
+                        val.setSingleLine(true);
+                        cell.addView(val, new LinearLayout.LayoutParams(0, -2, 1));
+                        android.widget.GridLayout.LayoutParams glp = new android.widget.GridLayout.LayoutParams(
+                                android.widget.GridLayout.spec(i / 2),
+                                android.widget.GridLayout.spec(i % 2, 1f));
+                        glp.width = 0;
+                        grid.addView(cell, glp);
+                    }
+                    spending.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+                } else {
+                    style.spendingTotals(spending, origTokens, rateConfig.baseCurrency);
+                }
+            } else {
+                style.spendingTotals(spending, origTokens, rateConfig.baseCurrency);
+            }
+            addSpendingDonut(spending, model, rateConfig.baseCurrency);
         } else {
             TextView total = style.text(model.spending, LedgerStyle.BODY, style.muted);
             total.setPadding(0, dp(8), 0, dp(2));
@@ -152,14 +267,8 @@ final class ReviewPanel extends ListView {
         preview = column();
         preview.setClipChildren(false);
         history.addView(preview, fullMargin());
-        Button convert = null;
-        if (!model.incomplete && !model.settlement.isEmpty()) {
-            convert = style.button("汇率结算", LedgerStyle.Action.QUIET, actions::convertSettlement);
-            convert.setTextSize(LedgerStyle.LABEL);
-            convert.setPadding(dp(LedgerStyle.CONTROL_GAP), 0, 0, 0);
-            convert.setMaxWidth(Math.max(dp(96), availableWidth / 2));
-        }
-        buildSettlement(style.sectionCard(ending, "小队结算", convert));
+        if (model.financialConflict)
+            text(ending, "有账目待核对，统计与结算暂按当前显示版本计算", LedgerStyle.CAPTION, style.warning);
         LinearLayout syncRow = new LinearLayout(context);
         syncRow.setGravity(Gravity.CENTER_VERTICAL);
         syncRow.setBaselineAligned(false);
@@ -209,6 +318,137 @@ final class ReviewPanel extends ListView {
         populateBalanceCurrency(content, model, currencies.get(0));
     }
 
+    private void addSpendingDonut(LinearLayout spending, LedgerReview model, String preferredCurrency) {
+        Map<String, Map<ExpenseCategory, BigInteger>> byCur = new TreeMap<>();
+        for (LedgerReview.Row row : model.records) {
+            if (!"expense".equals(row.event.kind)) continue;
+            ExpenseCategory category = ExpenseCategory.fromNote(row.note);
+            org.json.JSONObject data = row.event.data;
+            try {
+                ExpensePayments payments = ExpensePayments.read(data);
+                if (payments.isMultiCurrency()) {
+                    for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
+                        byCur.computeIfAbsent(e.getKey(), ignored -> new EnumMap<>(ExpenseCategory.class))
+                                .merge(category, BigInteger.valueOf(e.getValue()), BigInteger::add);
+                    }
+                } else {
+                    String cur = data.optString("currency");
+                    long amount = data.optLong("amount");
+                    if (!cur.isEmpty() && amount > 0) {
+                        byCur.computeIfAbsent(cur, ignored -> new EnumMap<>(ExpenseCategory.class))
+                                .merge(category, BigInteger.valueOf(amount), BigInteger::add);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (byCur.isEmpty()) return;
+        String chartCur = rateConfig.baseCurrency;
+        Map<ExpenseCategory, BigInteger> catMap = new EnumMap<>(ExpenseCategory.class);
+        if (rateConfig.conversion != null) {
+            for (Map.Entry<String, Map<ExpenseCategory, BigInteger>> curEntry : byCur.entrySet()) {
+                for (Map.Entry<ExpenseCategory, BigInteger> catEntry : curEntry.getValue().entrySet()) {
+                    Map<String, BigInteger> one = Collections.singletonMap(curEntry.getKey(), catEntry.getValue());
+                    BigInteger conv = rateConfig.conversion.convertColumn(one).get(chartCur);
+                    if (conv != null) catMap.merge(catEntry.getKey(), conv, BigInteger::add);
+                }
+            }
+        }
+        if (catMap.isEmpty()) {
+            chartCur = (preferredCurrency != null && !preferredCurrency.isEmpty() && byCur.containsKey(preferredCurrency))
+                    ? preferredCurrency : byCur.keySet().iterator().next();
+            catMap = byCur.get(chartCur);
+        }
+        BigInteger totalMinor = BigInteger.ZERO;
+        for (BigInteger v : catMap.values()) totalMinor = totalMinor.add(v);
+        if (totalMinor.signum() <= 0) return;
+
+        List<LedgerCharts.Slice> slices = new ArrayList<>();
+        ExpenseCategory[] order = {ExpenseCategory.TRANSPORT, ExpenseCategory.LODGING, ExpenseCategory.MEALS, ExpenseCategory.OTHER};
+        java.text.DecimalFormat legendFmt = new java.text.DecimalFormat("#,##0",
+                java.text.DecimalFormatSymbols.getInstance(Locale.US));
+        legendFmt.setMinimumFractionDigits(Money.scale(chartCur));
+        legendFmt.setMaximumFractionDigits(Money.scale(chartCur));
+        for (ExpenseCategory cat : order) {
+            BigInteger v = catMap.getOrDefault(cat, BigInteger.ZERO);
+            if (v.signum() <= 0) continue;
+            String valText = legendFmt.format(new BigDecimal(v, Money.scale(chartCur)));
+            slices.add(new LedgerCharts.Slice(cat.label, v.doubleValue(), LedgerCharts.categoryColor(getContext(), cat), valText));
+        }
+        if (slices.isEmpty()) return;
+
+        style.divider(spending);
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(2));
+
+        LedgerCharts.DonutChartView donut = new LedgerCharts.DonutChartView(getContext(), style);
+        int ringSize = dp(92);
+        LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(ringSize, ringSize);
+        ringLp.setMarginEnd(dp(14));
+        row.addView(donut, ringLp);
+
+        LinearLayout legend = column();
+        legend.setGravity(Gravity.CENTER_VERTICAL);
+        TextView cap = style.text(chartCur + " 分类分布", 12, style.muted);
+        cap.setPadding(dp(4), 0, 0, dp(4));
+        legend.addView(cap);
+
+        final LinearLayout[] legendRows = new LinearLayout[slices.size()];
+        Runnable[] highlight = new Runnable[1];
+        final int[] activeIdx = {-1};
+        double totalDouble = totalMinor.doubleValue();
+
+        for (int i = 0; i < slices.size(); i++) {
+            int idx = i;
+            LedgerCharts.Slice slice = slices.get(i);
+            int pct = (int) Math.round(slice.value * 100d / totalDouble);
+            LinearLayout item = new LinearLayout(getContext());
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(4), dp(3), dp(4), dp(3));
+            View dot = new View(getContext());
+            dot.setBackground(style.rounded(slice.color, Color.TRANSPARENT, 4));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dotLp.setMarginEnd(dp(6));
+            item.addView(dot, dotLp);
+            TextView lbl = style.text(slice.label + "  " + pct + "%", 12, style.ink);
+            lbl.setIncludeFontPadding(false);
+            lbl.setSingleLine(true);
+            item.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView amt = style.text(slice.valueText, 12, style.muted);
+            amt.setFontFeatureSettings("tnum");
+            amt.setIncludeFontPadding(false);
+            amt.setSingleLine(true);
+            item.addView(amt);
+            item.setOnClickListener(v -> {
+                LedgerStyle.hapticTick(v);
+                activeIdx[0] = activeIdx[0] == idx ? -1 : idx;
+                donut.setSelectedIndex(activeIdx[0]);
+                highlight[0].run();
+            });
+            legendRows[i] = item;
+            legend.addView(item, new LinearLayout.LayoutParams(-1, -2));
+        }
+        highlight[0] = () -> {
+            for (int i = 0; i < legendRows.length; i++) {
+                boolean selected = activeIdx[0] == i;
+                legendRows[i].setBackground(selected ? style.rounded(style.soft, Color.TRANSPARENT, 8) : null);
+                legendRows[i].setAlpha(activeIdx[0] < 0 || selected ? 1f : 0.45f);
+            }
+        };
+        donut.setOnSliceSelected(idx -> {
+            activeIdx[0] = idx;
+            highlight[0].run();
+        });
+        java.text.DecimalFormat centerFmt = new java.text.DecimalFormat("#,##0",
+                java.text.DecimalFormatSymbols.getInstance(Locale.US));
+        String centerVal = centerFmt.format(new BigDecimal(totalMinor, Money.scale(chartCur)).setScale(0, java.math.RoundingMode.HALF_UP));
+        donut.setData(slices, centerVal, chartCur);
+        row.addView(legend, new LinearLayout.LayoutParams(0, -2, 1));
+        spending.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
     private void populateBalanceCurrency(LinearLayout content, LedgerReview model, String cur) {
         content.removeAllViews();
         BigInteger totalVal = model.cashTotal.getOrDefault(cur, BigInteger.ZERO).max(BigInteger.ZERO);
@@ -220,19 +460,64 @@ final class ReviewPanel extends ListView {
         LinearLayout totalRow = style.fittingRow(totalLabel, totalAmt);
         totalRow.setPadding(0, dp(6), 0, dp(6));
         content.addView(totalRow, fullMargin());
-        if (!model.balances.isEmpty()) style.divider(content);
 
+        if (totalVal.signum() > 0 && !model.balances.isEmpty()) {
+            List<LedgerCharts.Slice> segs = new ArrayList<>();
+            for (int i = 0; i < model.balances.size(); i++) {
+                LedgerReview.Balance b = model.balances.get(i);
+                BigInteger val = b.amounts.getOrDefault(cur, BigInteger.ZERO).max(BigInteger.ZERO);
+                if (val.signum() > 0) {
+                    segs.add(new LedgerCharts.Slice(b.name, val.doubleValue(), LedgerCharts.memberColor(getContext(), i), ""));
+                }
+            }
+            LedgerCharts.StackedBalanceBar stack = new LedgerCharts.StackedBalanceBar(getContext(), style);
+            LinearLayout.LayoutParams stackLp = new LinearLayout.LayoutParams(-1, dp(7));
+            stackLp.bottomMargin = dp(10);
+            content.addView(stack, stackLp);
+            stack.setSegments(segs);
+        }
+
+        double totalDouble = totalVal.doubleValue();
         for (int i = 0; i < model.balances.size(); i++) {
             LedgerReview.Balance balance = model.balances.get(i);
             BigInteger val = balance.amounts.getOrDefault(cur, BigInteger.ZERO).max(BigInteger.ZERO);
+            int color = LedgerCharts.memberColor(getContext(), i);
+            float ratio = totalDouble > 0d ? (float) (val.doubleValue() / totalDouble) : 0f;
+            int pct = totalDouble > 0d ? (int) Math.round(ratio * 100d) : 0;
+
+            LinearLayout block = column();
+            block.setPadding(0, dp(4), 0, dp(6));
+            LinearLayout nameGroup = new LinearLayout(getContext());
+            nameGroup.setOrientation(LinearLayout.HORIZONTAL);
+            nameGroup.setGravity(Gravity.CENTER_VERTICAL);
+            View dot = new View(getContext());
+            dot.setBackground(style.rounded(color, Color.TRANSPARENT, 4));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dotLp.setMarginEnd(dp(7));
+            nameGroup.addView(dot, dotLp);
             TextView name = style.text(balance.name, LedgerStyle.LABEL, style.ink);
+            name.setIncludeFontPadding(false);
+            nameGroup.addView(name);
+            if (totalDouble > 0d) {
+                TextView pctView = style.text("  " + pct + "%", 12, style.muted);
+                pctView.setFontFeatureSettings("tnum");
+                pctView.setIncludeFontPadding(false);
+                nameGroup.addView(pctView);
+            }
             TextView amt = style.text(style.styledMoney(Money.format(val, cur), 0.84f, 0.72f), LedgerStyle.LABEL, style.title);
             amt.setFontFeatureSettings("tnum");
             amt.setTypeface(LedgerStyle.MEDIUM);
             amt.setGravity(Gravity.END);
-            LinearLayout row = style.fittingRow(name, amt);
-            row.setPadding(0, dp(5), 0, dp(5));
-            content.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout row = style.fittingRow(nameGroup, amt);
+            block.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+            if (totalDouble > 0d) {
+                LedgerCharts.RatioBar bar = new LedgerCharts.RatioBar(getContext(), style, color, ratio);
+                LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, dp(4));
+                barLp.topMargin = dp(5);
+                block.addView(bar, barLp);
+            }
+            content.addView(block, new LinearLayout.LayoutParams(-1, -2));
         }
     }
 
@@ -381,6 +666,19 @@ final class ReviewPanel extends ListView {
                 track.addView(button, new LinearLayout.LayoutParams(-2, -2, 1));
                 buttons[i] = button;
             }
+            track.setOnDragPreview(index -> {
+                for (int i = 0; i < buttons.length; i++) {
+                    boolean active = i == index;
+                    buttons[i].setTextColor(active ? style.primary : style.muted);
+                    buttons[i].setTypeface(active ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
+                }
+            }, () -> {
+                for (int i = 0; i < buttons.length; i++) {
+                    boolean active = buttons[i].isSelected();
+                    buttons[i].setTextColor(active ? style.primary : style.muted);
+                    buttons[i].setTypeface(active ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
+                }
+            });
         }
 
         @Override protected void onDraw(android.graphics.Canvas canvas) {
@@ -411,10 +709,11 @@ final class ReviewPanel extends ListView {
     }
 
     private void selectFilter(String key) {
+        if ("shared".equals(key)) key = "expense";
         boolean all = "all".equals(key);
         String label = filters.select(key);
         filtered.clear();
-        for (LedgerReview.Row record : model.records) if (all || key.equals(record.filter)) filtered.add(record);
+        for (LedgerReview.Row record : model.records) if (matchesFilter(record, key)) filtered.add(record);
         preview.removeAllViews();
         count.setText(all ? filtered.size() + " 笔" : filtered.size() + " / " + model.records.size() + " 笔");
         if (filtered.isEmpty()) {
@@ -444,6 +743,12 @@ final class ReviewPanel extends ListView {
             size.topMargin = dp(LedgerStyle.ITEM_GAP);
             preview.addView(allRecords, size);
         }
+    }
+
+    private static boolean matchesFilter(LedgerReview.Row record, String key) {
+        if ("all".equals(key)) return true;
+        if ("expense".equals(key)) return "expense".equals(record.event.kind);
+        return key.equals(record.filter);
     }
 
     View allRecords(Runnable close, Runnable export) {
@@ -628,7 +933,7 @@ final class ReviewPanel extends ListView {
             overlayFilters.select(overlayFilter);
             visibleRecords.clear();
             for (LedgerReview.Row row : model.records) {
-                if (!all && !overlayFilter.equals(row.filter)) continue;
+                if (!matchesFilter(row, overlayFilter)) continue;
                 if (!query.isEmpty() && !matchesRow(row, query)) continue;
                 visibleRecords.add(row);
             }
@@ -898,6 +1203,11 @@ final class ReviewPanel extends ListView {
         else if ("transfer".equals(record.filter)) iconRes = R.drawable.ic_ledger_cash_repayment;
         else iconRes = R.drawable.ic_ledger_receipt;
         card.categoryIcon.setImageResource(iconRes);
+        if (category == ExpenseCategory.TRANSPORT || category == ExpenseCategory.LODGING || category == ExpenseCategory.MEALS) {
+            card.categoryIcon.setColorFilter(LedgerCharts.categoryColor(getContext(), category));
+        } else {
+            card.categoryIcon.setColorFilter(style.muted);
+        }
         card.type.setText(record.type + (category == ExpenseCategory.OTHER ? "" : " · " + category.label));
         card.time.setText(record.time);
         String amount = record.amount.replace(" + ", "\n+ ");

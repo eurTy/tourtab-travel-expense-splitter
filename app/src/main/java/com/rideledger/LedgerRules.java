@@ -43,6 +43,8 @@ final class LedgerRules {
                             && (trip.team == null || !d.getString("fromCurrency").equals(d.getString("toCurrency")));
                 case "delete":
                     return trip.team == null ? !d.getString("target").isEmpty() : PeerIdentity.valid(d.getString("target"));
+                case "member_policy":
+                    return validMemberPolicy(trip, d);
                 case "edit":
                     String kind = d.getString("kind");
                     String target = d.getString("target");
@@ -52,6 +54,22 @@ final class LedgerRules {
                 default: return false;
             }
         } catch (Exception ignored) { return false; }
+    }
+
+    private static boolean validMemberPolicy(Trip trip, JSONObject data) throws JSONException {
+        if (trip.team == null) return false;
+        String target = data.getString("target");
+        if (trip.indexOf(target) < 0) return false;
+        String mode = data.getString("mode");
+        if (!"after_join".equals(mode) && !"from_time".equals(mode) && !"all_history".equals(mode)) return false;
+        if (exactLong(data, "effectiveAt") < 0) return false;
+        if (data.has("excluded")) {
+            org.json.JSONArray excluded = data.getJSONArray("excluded");
+            for (int i = 0; i < excluded.length(); i++) {
+                if (excluded.getString(i).trim().isEmpty()) return false;
+            }
+        }
+        return true;
     }
 
     private static boolean validEditParts(String kind, JSONObject data) throws JSONException {

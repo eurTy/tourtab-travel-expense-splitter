@@ -152,17 +152,15 @@ final class PeerUiChecks {
                             ((ViewGroup) newer.getParent()).indexOfChild(newer) < ((ViewGroup) backdated.getParent()).indexOfChild(backdated),
                             "an older record arriving during sync changed the chronological order");
                     java.util.Set<android.view.ViewParent> sections = new java.util.HashSet<>();
-                    for (String title : new String[]{"总支出", "现金余额", "小队结算", "旅行记录"}) {
+                    for (String title : new String[]{"总支出", "现金余额", "旅行记录"}) {
                         ViewGroup card = reviewSection(review, title);
                         require(sections.add(card), "review sections are not visually separated");
                         if ("现金余额".equals(title)) {
                             checkCashBalanceGroups(card, "USD", "0.00", "0.00", "0.00");
                             checkCashBalanceGroups(card, "CNY", "0.00", "0.00", "0.00");
                         }
-                        if ("小队结算".equals(title)) require(text(card, "汇率结算") != null,
-                                "currency conversion is missing from the settlement card");
                     }
-                    for (String filter : new String[]{"全部", "共同支出", "换汇记录"}) {
+                    for (String filter : new String[]{"全部", "支出", "换汇"}) {
                         TextView chip = text(review, filter);
                         require(chip != null && ((android.widget.LinearLayout.LayoutParams) chip.getLayoutParams()).weight == 1 &&
                                 chip.getParent().getParent() instanceof android.widget.HorizontalScrollView,
@@ -1097,11 +1095,16 @@ final class PeerUiChecks {
     }
 
     private static View paymentControl(View root) {
-        View control = text(root, "付款人");
-        while (control != null && !control.isClickable() && control.getParent() instanceof View)
-            control = (View) control.getParent();
-        require(control != null && control.isClickable(), "missing quick-entry payer menu");
-        return control;
+        View label = text(root, "付款人");
+        View row = label == null ? null : (View) label.getParent();
+        if (row instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) row;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child != label && child.isClickable()) return child;
+            }
+        }
+        throw new AssertionError("missing quick-entry payer capsule");
     }
 
     private static void checkRecordExpansion(Instrumentation instrumentation, Activity activity,

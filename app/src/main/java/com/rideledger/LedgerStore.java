@@ -113,6 +113,8 @@ final class LedgerStore extends SQLiteOpenHelper {
         final Map<String, Long> debtBToA = new HashMap<>();
         final Map<String, Map<String, Long>> teamCash = new HashMap<>();
         final Map<String, Map<String, Long>> teamNet = new HashMap<>();
+        final Map<String, LedgerTotals.MemberPolicy> memberPolicies = new HashMap<>();
+        final Map<String, JSONObject> effectiveShares = new HashMap<>();
         final List<Event> visible = new ArrayList<>();
     }
 
@@ -781,6 +783,254 @@ final class LedgerStore extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
             return deleted > 0;
         } finally { db.endTransaction(); }
+    }
+
+    /** Removes an unregistered seat when no other teammate device has bound yet, rewriting shared expenses safely. */
+    synchronized Trip removeEmptySeat(Trip trip, int seatIndex) throws Exception {
+        if (trip == null || trip.team == null) throw new IllegalArgumentException("当前不是小队旅行");
+        String self = PeerIdentity.deviceId(context);
+        if (!trip.team.issuer.equals(self)) throw new IllegalArgumentException("仅建队设备可删除空席位");
+        if (trip.people() <= 1 || seatIndex <= 0 || seatIndex >= trip.people())
+            throw new IllegalArgumentException("无法删除该席位");
+        JSONArray seats = teamSeats(trip.id);
+        for (int i = 0; i < seats.length(); i++) {
+            if (seats.getJSONObject(i).optInt("seat", -1) == seatIndex)
+                throw new IllegalArgumentException("该席位已绑定设备，请先释放席位");
+        }
+        if (seats.length() > 1) {
+            throw new IllegalArgumentException("已有其他队友设备绑定，为避免同步中断暂不支持缩减总人数；如队友换机请释放其席位");
+        }
+        Team.Identity identity = Team.Identity.load(context);
+        Team newTeam;
+        if (trip.team.openSeats) {
+            newTeam = Team.open(trip.team.tripId, identity.deviceId, identity.key,
+                    trip.team.names.get(0), trip.people() - 1);
+        } else {
+            List<String> remaining = new ArrayList<>(trip.team.names);
+            remaining.remove(seatIndex);
+            newTeam = new Team(trip.team.tripId, identity.deviceId, identity.key, remaining);
+        }
+        String localMember = newTeam.member(0);
+        JSONObject newGrant = newTeam.grant(identity, identity.deviceId, identity.key,
+                localMember, 0, newTeam.names.get(0));
+        Trip updatedTrip = new Trip(trip.id, trip.name, "", "", trip.secret, localMember,
+                newTeam, trip.joinName, Collections.singletonMap(localMember, newTeam.names.get(0)));
+
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            List<StoredEvent> rawRows = readEvents(trip.id, false);
+            List<Event> decoded = decodeEvents(trip.id, rawRows);
+            Set<String> visibleIds = new HashSet<>();
+            for (Event v : LedgerRevisions.visibleRecords(decoded)) visibleIds.add(v.id);
+
+            for (Event event : decoded) {
+                if ("delete".equals(event.kind)) continue;
+                boolean isEdit = "edit".equals(event.kind);
+                String targetId = isEdit ? event.data.optString("target") : event.id;
+                if (!visibleIds.contains(targetId)) continue;
+                String logicalKind = isEdit ? event.data.optString("kind") : event.kind;
+                JSONObject logicalData = isEdit ? event.data.getJSONObject("record") : event.data;
+                JSONObject rewritten = rewriteEventForShrunkTeam(logicalKind, logicalData, newTeam, localMember);
+                if (rewritten != null) {
+                    JSONObject finalData;
+                    if (isEdit) {
+                        finalData = new JSONObject(event.data.toString());
+                        finalData.put("record", rewritten);
+                    } else {
+                        finalData = rewritten;
+                    }
+                    Event check = new Event(event.id, event.tripId, event.kind, event.at, finalData, event.localRow);
+                    if (!LedgerRules.validEvent(updatedTrip, check)) {
+                        throw new IllegalArgumentException("存在无法自动调整的历史流水，请先修改或删除相关记录");
+                    }
+                    ContentValues cv = new ContentValues();
+                    cv.put("data", finalData.toString());
+                    db.update("events", cv, "id=?", new String[]{event.id});
+                }
+            }
+            ContentValues tripValues = new ContentValues();
+            tripValues.put("team", newTeam.json().toString());
+            tripValues.put("local_person", localMember);
+            db.update("trips", tripValues, "id=?", new String[]{trip.id});
+            db.delete("team_seats", "trip_id=?", new String[]{trip.id});
+            saveSeat(db, updatedTrip, newGrant);
+            db.delete("journal_cursors", "trip_id=?", new String[]{trip.id});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return updatedTrip;
+    }
+
+    private static JSONObject rewriteEventForShrunkTeam(String kind, JSONObject data, Team newTeam, String localMember)
+            throws JSONException {
+        switch (kind) {
+            case "opening": case "topup": case "exchange":
+                if (newTeam.index(data.getString("person")) < 0)
+                    throw new IllegalArgumentException("该席位已有独立入账或换汇记录，请先删除或修改相关流水");
+                return null;
+            case "transfer":
+                if (newTeam.index(data.getString("from")) < 0 || newTeam.index(data.getString("to")) < 0)
+                    throw new IllegalArgumentException("该席位已有还款记录，请先删除或修改相关流水");
+                return null;
+            case "expense": {
+                ExpensePayments payments = ExpensePayments.read(data);
+                for (String payer : payments.entries().keySet()) {
+                    if (newTeam.index(payer) < 0)
+                        throw new IllegalArgumentException("该席位已有实付记录，请先删除或修改相关流水");
+                }
+                JSONObject shares = data.getJSONObject("shares");
+                boolean hasOutOfBounds = sharesContainUnknownMember(shares, payments.isMultiCurrency(), newTeam);
+                if (!hasOutOfBounds && newTeam.size() > 1) return null;
+
+                JSONObject copy = new JSONObject(data.toString());
+                if (newTeam.size() == 1) {
+                    copy.put("mode", "personal");
+                    JSONObject newShares = new JSONObject();
+                    if (payments.isMultiCurrency()) {
+                        for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
+                            newShares.put(e.getKey(), new JSONObject().put(localMember, e.getValue()));
+                        }
+                    } else {
+                        newShares.put(localMember, data.getLong("amount"));
+                    }
+                    copy.put("shares", newShares);
+                    return copy;
+                }
+                String mode = data.optString("mode");
+                if ("custom".equals(mode)) {
+                    throw new IllegalArgumentException("存在涉及该席位的自定义分摊记录，请先修改相关流水");
+                }
+                if ("shared".equals(mode) || mode.isEmpty()) {
+                    if (payments.isMultiCurrency()) {
+                        JSONObject newShares = new JSONObject();
+                        for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
+                            newShares.put(e.getKey(), newTeam.shares(e.getValue(), localMember, false));
+                        }
+                        copy.put("shares", newShares);
+                    } else {
+                        copy.put("shares", newTeam.shares(data.getLong("amount"), localMember, false));
+                    }
+                    return copy;
+                }
+                return null;
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static boolean sharesContainUnknownMember(JSONObject shares, boolean multiCurrency, Team team)
+            throws JSONException {
+        java.util.Iterator<String> keys = shares.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (multiCurrency) {
+                JSONObject inner = shares.getJSONObject(key);
+                java.util.Iterator<String> mKeys = inner.keys();
+                while (mKeys.hasNext()) {
+                    if (team.index(mKeys.next()) < 0) return true;
+                }
+            } else if (team.index(key) < 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static final class HistoricalPeer {
+        final String deviceId, name;
+        final int tripCount;
+        final long lastCheckedAt;
+        final boolean synced;
+
+        HistoricalPeer(String deviceId, String name, int tripCount, long lastCheckedAt, boolean synced) {
+            this.deviceId = deviceId;
+            this.name = name;
+            this.tripCount = tripCount;
+            this.lastCheckedAt = lastCheckedAt;
+            this.synced = synced;
+        }
+    }
+
+    synchronized String lastOrganizerName() {
+        String self = PeerIdentity.deviceId(context);
+        for (Trip trip : trips()) {
+            if (trip.team != null && self.equals(trip.team.issuer)) {
+                String n = trip.nameOf(trip.member(0));
+                if (!n.isEmpty()) return n;
+            }
+        }
+        return "";
+    }
+
+    synchronized List<HistoricalPeer> historicalPeers(Context appContext) {
+        String self = PeerIdentity.deviceId(appContext);
+        Map<String, Team> tripTeams = new HashMap<>();
+        try (Cursor tc = getReadableDatabase().rawQuery("SELECT id, team FROM trips WHERE team <> ''", null)) {
+            while (tc.moveToNext()) {
+                try { tripTeams.put(tc.getString(0), Team.parse(new JSONObject(tc.getString(1)))); }
+                catch (JSONException ignored) { }
+            }
+        }
+        Map<String, ?> checkpoints = appContext.getSharedPreferences("peer_checkpoints", Context.MODE_PRIVATE).getAll();
+        Map<String, String> names = new HashMap<>();
+        Map<String, Set<String>> tripSets = new HashMap<>();
+        Map<String, Long> latestCheck = new HashMap<>();
+        Map<String, Boolean> syncedFlags = new HashMap<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT trip_id, device_id, seat, grant_json FROM team_seats WHERE device_id <> ?",
+                new String[]{self})) {
+            while (c.moveToNext()) {
+                String tripId = c.getString(0);
+                String deviceId = c.getString(1);
+                int seat = c.getInt(2);
+                String peerName = "";
+                String teamFp = "";
+                try {
+                    JSONObject grant = new JSONObject(c.getString(3));
+                    teamFp = grant.optString("team");
+                    peerName = grant.optString("name", "").trim();
+                } catch (JSONException ignored) { }
+                if (peerName.isEmpty()) {
+                    Team team = tripTeams.get(tripId);
+                    if (team != null && seat >= 0 && seat < team.names.size()) peerName = team.names.get(seat).trim();
+                }
+                if (peerName.isEmpty()) continue;
+                tripSets.computeIfAbsent(deviceId, k -> new HashSet<>()).add(tripId);
+                long checkedAt = 0;
+                boolean hasSync = false;
+                String baseKey = tripId + "/" + teamFp + "/" + self + "/" + deviceId;
+                Object ckVal = checkpoints.get(baseKey + "/checked_at");
+                if (ckVal instanceof Long) {
+                    checkedAt = (Long) ckVal;
+                    if (checkedAt > 0) hasSync = true;
+                }
+                Object rowVal = checkpoints.get(baseKey);
+                if (rowVal instanceof Long && (Long) rowVal > 0) hasSync = true;
+                long prevChecked = latestCheck.getOrDefault(deviceId, -1L);
+                if (checkedAt >= prevChecked || !names.containsKey(deviceId)) {
+                    names.put(deviceId, peerName);
+                    if (checkedAt > prevChecked) latestCheck.put(deviceId, checkedAt);
+                }
+                if (hasSync) syncedFlags.put(deviceId, true);
+            }
+        }
+        List<HistoricalPeer> result = new ArrayList<>();
+        for (String deviceId : names.keySet()) {
+            result.add(new HistoricalPeer(deviceId, names.get(deviceId),
+                    tripSets.get(deviceId).size(),
+                    Math.max(0L, latestCheck.getOrDefault(deviceId, 0L)),
+                    Boolean.TRUE.equals(syncedFlags.get(deviceId))));
+        }
+        result.sort((a, b) -> {
+            if (a.synced != b.synced) return a.synced ? -1 : 1;
+            if (a.lastCheckedAt != b.lastCheckedAt) return Long.compare(b.lastCheckedAt, a.lastCheckedAt);
+            if (a.tripCount != b.tripCount) return Integer.compare(b.tripCount, a.tripCount);
+            return a.name.compareToIgnoreCase(b.name);
+        });
+        return result;
     }
 
     synchronized Trip importBackup(LedgerBackup.ParsedBackup backup) throws Exception {

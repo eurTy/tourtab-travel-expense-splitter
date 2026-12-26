@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 
 /** Loads travel statistics off the UI thread and presents the result for the selected card. */
 final class TripReports {
@@ -13,6 +14,7 @@ final class TripReports {
     private final LedgerStore store;
     private final Executor reader;
     private final LedgerForms forms;
+    private final BiConsumer<LedgerStore.Trip, Boolean> openExport;
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean foreground;
     private int reportRequest;
@@ -20,10 +22,16 @@ final class TripReports {
     private String openTripId;
 
     TripReports(Activity activity, LedgerStore store, Executor reader, LedgerForms forms) {
+        this(activity, store, reader, forms, null);
+    }
+
+    TripReports(Activity activity, LedgerStore store, Executor reader, LedgerForms forms,
+                BiConsumer<LedgerStore.Trip, Boolean> openExport) {
         this.activity = activity;
         this.store = store;
         this.reader = reader;
         this.forms = forms;
+        this.openExport = openExport;
     }
 
     void start() { foreground = true; }
@@ -63,7 +71,8 @@ final class TripReports {
     private void showResult(TripStatistics statistics) {
         if (reportDialog != null) reportDialog.dismiss();
         Dialog dialog = TripReportView.show(activity, statistics, reader,
-                onConverted -> forms.showReportSettlement(statistics, onConverted));
+                onConverted -> forms.showReportSettlement(statistics, onConverted),
+                openExport == null ? null : () -> openExport.accept(statistics.trip, statistics.hasReceipts));
         reportDialog = dialog;
         openTripId = statistics.trip.id;
         dialog.setOnDismissListener(ignored -> {
