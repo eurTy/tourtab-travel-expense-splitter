@@ -49,6 +49,7 @@
     <color name="ledger_cat_meals">#FEA27F</color>
     <color name="ledger_cat_supplies">#E198D3</color>
     <color name="ledger_cat_other">#D1D1D1</color>
+    <color name="ledger_cash_usage">#E1E8F1</color>
     <color name="ledger_member_1">#BDCDFF</color>
     <color name="ledger_member_2">#FFB7CE</color>
     <color name="ledger_member_3">#AEC06C</color>

@@ -42,7 +42,7 @@ import java.util.function.Consumer;
 
 /** Displays aggregate figures, dates, export action, and unified low-saturation charts from a trip's ledger. */
 final class TripReportView {
-    private static final String TITLE = "旅行统计报告";
+    private static final String TITLE = "旅行报告";
     private static final int FULL = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MEMBER_TITLE_SIZE = 16;
@@ -190,7 +190,7 @@ final class TripReportView {
         }
         headRow.addView(nameCol, new LinearLayout.LayoutParams(0, WRAP, 1));
         if (openExport != null && !report.records.isEmpty()) {
-            Button exportBtn = style.button("导出数据", LedgerStyle.Action.OUTLINE, openExport);
+            Button exportBtn = style.button("导出", LedgerStyle.Action.OUTLINE, openExport);
             exportBtn.setTextSize(LedgerStyle.CAPTION);
             style.floatingAction(exportBtn);
             LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -202,11 +202,11 @@ final class TripReportView {
 
         boolean solo = statistics.trip.people() == 1;
         if (!statistics.canVerifyTeam) {
-            caption(header, "暂无法确认同步状态", style.warning);
+            caption(header, "同步状态未知", style.warning);
             return;
         }
         if (report.records.isEmpty()) {
-            TextView state = style.text(statistics.pending ? "尚有账目待同步" : solo ? "暂无账目" : "暂无已同步账目",
+            TextView state = style.text(statistics.pending ? "账目待同步" : solo ? "暂无账目" : "暂无已同步账目",
                     LedgerStyle.BODY, style.muted);
             state.setGravity(Gravity.CENTER);
             state.setPadding(0, style.dp(36), 0, style.dp(36));
@@ -222,7 +222,7 @@ final class TripReportView {
         LinearLayout metaGrid = new LinearLayout(activity);
         metaGrid.setOrientation(LinearLayout.HORIZONTAL);
         metaGrid.setPadding(0, 0, 0, style.dp(6));
-        metaGrid.addView(metaCell("成员", report.memberCount + " 人小队"), new LinearLayout.LayoutParams(0, WRAP, 1));
+        metaGrid.addView(metaCell("成员", report.memberCount + " 人"), new LinearLayout.LayoutParams(0, WRAP, 1));
         metaGrid.addView(metaCell("记录", report.records.size() + " 笔"), new LinearLayout.LayoutParams(0, WRAP, 1));
         metaGrid.addView(metaCell("币种", report.currencyCount + " 种"), new LinearLayout.LayoutParams(0, WRAP, 1));
         header.addView(metaGrid, new LinearLayout.LayoutParams(FULL, WRAP));
@@ -236,7 +236,7 @@ final class TripReportView {
                 if ("all_history".equals(policy.mode)) {
                     policyText = excluded == 0 ? "" : who + " 已排除 " + excluded + " 笔共同支出";
                 } else {
-                    policyText = who + " 自 " + SHORT_DATE.format(new Date(policy.effectiveAt)) + " 起参与共同分摊";
+                    policyText = who + " 自 " + SHORT_DATE.format(new Date(policy.effectiveAt)) + " 起参与分摊";
                     if (excluded > 0) policyText += "，另排除 " + excluded + " 笔";
                 }
                 if (!policyText.isEmpty()) caption(header, policyText, style.muted);
@@ -253,7 +253,7 @@ final class TripReportView {
             addSpendingRatios(body, report);
         }
         Button share = report.settlement.isComplete()
-                ? style.button("一键分享结算", LedgerStyle.Action.PRIMARY, null) : null;
+                ? style.button("分享结算", LedgerStyle.Action.PRIMARY, null) : null;
         Runnable refreshShare = () -> {
             if (share != null) bindSettlementAction(share, statistics, executor);
         };
@@ -422,7 +422,7 @@ final class TripReportView {
             populateMemberRows(amounts, report, memberAmounts(report, original ? null : conversion));
             refreshShare.run();
         });
-        LinearLayout card = style.sectionCard(body, "成员付款与承担", mode);
+        LinearLayout card = style.sectionCard(body, "成员结算", mode);
         populateMemberRows(amounts, report, rows);
         card.addView(amounts, new LinearLayout.LayoutParams(FULL, WRAP));
         addRateSettingsRow(card, convert);
@@ -475,8 +475,8 @@ final class TripReportView {
     private TextView balanceLabel(BigInteger balance, String code, boolean single) {
         int sign = balance == null ? 0 : balance.signum();
         String label;
-        if (balance == null) label = "暂无法结算";
-        else if (sign == 0) label = single ? "已平 " + code : "已平";
+        if (balance == null) label = "结算受限";
+        else if (sign == 0) label = single ? "已结清 " + code : "已结清";
         else label = (sign > 0 ? "应收 +" : "应付 ") + formatMinor(balance, code) + " " + code;
         TextView view = style.text(label, 12, sign == 0 ? style.muted : style.ink);
         view.setFontFeatureSettings("tnum");
@@ -760,7 +760,7 @@ final class TripReportView {
                 : statistics.report.settlement.byCurrency();
         String shareCurrency = convertedMode ? conversion.target : "";
         Map<String, String> shareQuotes = convertedMode ? convertedQuotes : Collections.emptyMap();
-        share.setContentDescription(convertedMode ? "一键分享结算 · 折算 " + shareCurrency : "一键分享结算 · 原币");
+        share.setContentDescription(convertedMode ? "分享结算 · 折算 " + shareCurrency : "分享结算 · 原币");
         share.setOnClickListener(view -> SettlementShare.send(activity, executor, share, statistics.trip.name, shareCurrency,
                 debts, shareQuotes, statistics.settlementShareScope()));
     }

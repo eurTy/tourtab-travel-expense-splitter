@@ -161,28 +161,55 @@ final class MemberBalanceChecks {
                         && mixed.chartAmounts("USD").equals(review.chartAmounts("USD"))
                         && LedgerCurrencyRates.resolve(mixed.rates, mixed.spentMinor.keySet()).conversion == null,
                 "mixed-payer supplies lost precision or were partially converted without a quote");
+        checkCashRemainingRatio(trip);
         checkPercentages(trip);
     }
 
-    private static void checkPercentages(Trip trip) throws Exception {
-        // A positive team total must not hide a negative balance or turn the other seat into 132%.
+    private static void checkCashRemainingRatio(Trip trip) throws Exception {
         Event funds = new Event("funds", trip.id, "topup", 1, money("CNY", 13200).put("person", "m1"));
         Event debit = new Event("debit", trip.id, "expense", 2, money("CNY", 3200).put("payer", "m2")
                 .put("mode", "personal").put("shares", trip.team.shares(3200, "m2", true)));
-        Event first = new Event("one", trip.id, "topup", 3, money("USD", 1000).put("person", "m1"));
+        Event first = new Event("one", trip.id, "topup", 3, money("USD", 120000).put("person", "m1"));
         Event second = new Event("two", trip.id, "topup", 4, money("USD", 600).put("person", "m2"));
+        Event edit = new Event("edit", trip.id, "edit", 5, new JSONObject().put("target", first.id).put("kind", "topup")
+                .put("revision", 1).put("parts", LedgerRevisions.FINANCIAL).put("parents", new JSONArray())
+                .put("record", money("USD", 100000).put("person", "m1")));
+        Event delete = new Event("delete", trip.id, "delete", 6, new JSONObject().put("target", second.id));
         LedgerReview cash = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
-                Arrays.asList(funds, debit, first, second)).totals());
+                Arrays.asList(funds, debit, first, second, edit, delete, shared(trip, 7, "USD", 50000))).totals());
         require(cash.cashTotal.get("CNY").equals(BigInteger.valueOf(10000))
                         && "-32.00 CNY".equals(Money.format(cash.balances.get(1).amounts.get("CNY"), "CNY"))
-                        && cash.cashPercentages("CNY").isEmpty(), "negative member cash became a misleading share");
-        require(new ArrayList<>(cash.cashPercentages("USD").values()).equals(Arrays.asList("63%", "37%")),
-                "currency-local remainder became 101% or another currency disabled this group");
+                        && BigInteger.valueOf(13200).equals(cash.cashDeposits.get("CNY")), "negative member cash lost");
+        LedgerReview.Balance lea = cash.balances.get(0);
+        require(BigInteger.valueOf(100000).equals(cash.cashDeposits.get("USD"))
+                        && BigInteger.valueOf(100000).equals(lea.deposits.get("USD"))
+                        && cash.balances.get(1).deposits.getOrDefault("USD", BigInteger.ZERO).signum() == 0
+                        && LedgerReview.cashRemainingRatio(lea.deposits.get("USD"), lea.amounts.get("USD")) == .5f,
+                "edited or deleted deposit skewed the per-currency remaining balance");
+        Event opening = new Event("opening", trip.id, "opening", 1, money("CNY", 500000).put("person", "m1"));
+        LedgerReview remaining = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(opening, shared(trip, 2, "CNY", 101100))).totals());
+        LedgerReview.Balance member = remaining.balances.get(0);
+        require(BigInteger.valueOf(398900).equals(remaining.cashTotal.get("CNY"))
+                        && LedgerReview.cashRemainingRatio(remaining.cashDeposits.get("CNY"), remaining.cashTotal.get("CNY")) == .7978f
+                        && LedgerReview.cashRemainingRatio(member.deposits.get("CNY"), member.amounts.get("CNY")) == .7978f
+                        && LedgerReview.cashRemainingRatio(BigInteger.valueOf(500000), BigInteger.valueOf(101100)) == .2022f,
+                "team and member bars must fill for 3989 remaining out of 5000, not the 1011 spent");
         LedgerReview deficit = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
                 Collections.singletonList(debit)).totals());
         require("-32.00 CNY".equals(Money.format(deficit.cashTotal.get("CNY"), "CNY"))
-                        && deficit.cashPercentages("CNY").isEmpty(), "team deficit was lost");
+                        && LedgerReview.cashRemainingRatio(BigInteger.ZERO, deficit.cashTotal.get("CNY")) == -1f,
+                "team deficit was lost");
+        require(LedgerReview.cashRemainingRatio(BigInteger.TEN, BigInteger.TEN) == 1f
+                        && LedgerReview.cashRemainingRatio(BigInteger.TEN, BigInteger.ONE) == .1f
+                        && LedgerReview.cashRemainingRatio(BigInteger.TEN, BigInteger.ZERO) == 0f
+                        && LedgerReview.cashRemainingRatio(BigInteger.ZERO, BigInteger.ZERO) == -1f
+                        && LedgerReview.cashRemainingRatio(BigInteger.ONE, BigInteger.TEN) == -1f
+                        && LedgerReview.cashRemainingRatio(BigInteger.ONE, BigInteger.ONE.negate()) == -1f,
+                "cash bars must show the remaining fraction and reject incomparable balances");
+    }
 
+    private static void checkPercentages(Trip trip) throws Exception {
         Map<Integer, BigInteger> parts = new LinkedHashMap<>();
         parts.put(0, BigInteger.ZERO);
         parts.put(1, BigInteger.ZERO);

@@ -12,7 +12,7 @@ final class TeamCreator {
     TeamCreator(LedgerStore store) { this.store = store; }
 
     LedgerStore.Trip create(String title, String organizer, int expected) throws Exception {
-        if (expected < 1 || expected > Team.MAX_DEVICES) throw new IllegalArgumentException("预期人数须为 1 至 5 人");
+        if (expected < 1 || expected > Team.MAX_DEVICES) throw new IllegalArgumentException("小队人数须为 1 至 " + Team.MAX_DEVICES + " 人");
         return store.createOpenTeam(title, organizer, expected);
     }
 

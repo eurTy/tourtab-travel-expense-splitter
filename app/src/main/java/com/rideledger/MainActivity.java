@@ -109,7 +109,7 @@ public final class MainActivity extends LedgerActivity {
             @Override public void synced(String tripId, String peer, boolean exchanged) {
                 if (!started || !tripId.equals(currentTripId)) return;
                 boolean first = shownSyncPeers.add(tripId + "/" + peer);
-                if (first || exchanged) toast("账目同步成功");
+                if (first || exchanged) toast("账目已同步");
             }
         });
         uiPrefs = getSharedPreferences("ui", MODE_PRIVATE);
@@ -250,9 +250,9 @@ public final class MainActivity extends LedgerActivity {
             requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQUEST_BACKGROUND_BLUETOOTH);
         } else {
             AlertDialog prompt = new AlertDialog.Builder(this).setTitle("后台蓝牙同步")
-                    .setMessage("如需在后台自动发现附近队友，请在系统权限中将位置设为「始终允许」。")
+                    .setMessage("后台发现队友需将位置权限设为「始终允许」。")
                     .setNegativeButton("跳过", null)
-                    .setPositiveButton("去授权", (dialog, which) -> openBluetoothSettings())
+                    .setPositiveButton("设置", (dialog, which) -> openBluetoothSettings())
                     .show();
             style.alertActions(prompt, LedgerStyle.Action.OUTLINE);
         }
@@ -298,7 +298,7 @@ public final class MainActivity extends LedgerActivity {
         if (trip == null || trip.team == null) return;
         if (!store.teamReady(trip)) {
             String denied = teamTransport.error();
-            if (syncView != null) syncView.setText(denied.isEmpty() ? "请打开登记进度继续首次登记。" : denied);
+            if (syncView != null) syncView.setText(denied.isEmpty() ? "首次登记未完成" : denied);
         } else {
             SyncEngine.Status state = teamTransport.syncState();
             if (syncBadge != null) {
@@ -567,7 +567,7 @@ public final class MainActivity extends LedgerActivity {
         appearance.setOnClickListener(v -> chooseAppearance(style, v));
         actions.addView(appearance, new LinearLayout.LayoutParams(dp(48), dp(48)));
         Button create = style.button("＋ 新建", LedgerStyle.Action.QUIET, () -> openTeam(TeamSetupActivity.CREATE, null));
-        create.setContentDescription("新建小队旅行");
+        create.setContentDescription("新建旅行");
         create.setTextSize(15);
         create.setPadding(dp(10), 0, dp(4), 0);
         create.setEnabled(Build.VERSION.SDK_INT >= 29);
@@ -595,7 +595,7 @@ public final class MainActivity extends LedgerActivity {
         scroll.addView(cards);
         area.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         List<LedgerStore.Trip> trips = store.trips();
-        if (Build.VERSION.SDK_INT < 29) text(cards, "创建和加入小队需要 Android 10 或以上", LedgerStyle.LABEL, style.muted);
+        if (Build.VERSION.SDK_INT < 29) text(cards, "组队需 Android 10 及以上版本", LedgerStyle.LABEL, style.muted);
         if (trips.isEmpty()) {
             LinearLayout empty = style.emptyState(R.drawable.ic_ledger_trip, "暂无旅行", null, null, null);
             empty.setGravity(Gravity.CENTER);
@@ -638,19 +638,19 @@ public final class MainActivity extends LedgerActivity {
         area.addView(toolHost, docked);
         LedgerStore.Trip current = currentTripId == null ? null : store.getTrip(currentTripId);
         LinearLayout storage = tools.group("备份与管理");
-        tools.action(storage, R.drawable.ic_ledger_import, "导入账本备份", null, backupCoordinator::chooseImportBackup);
+        tools.action(storage, R.drawable.ic_ledger_import, "导入备份", null, backupCoordinator::chooseImportBackup);
         if (current != null && current.team != null && current.people() > 1 && store.teamReady(current) &&
                 current.team.issuer.equals(PeerIdentity.deviceId(this))) {
             tools.action(storage, R.drawable.ic_ledger_seats, "管理席位", null, () -> manageSeats(current));
         }
         long photoBytes = current == null ? 0L : store.receipts.localPhotoBytes(current.id);
         if (photoBytes > 0) {
-            tools.action(storage, R.drawable.ic_ledger_bin, "清理小票缓存", style.text(formatBytes(photoBytes), 13, style.muted),
+            tools.action(storage, R.drawable.ic_ledger_bin, "清理缓存", style.text(formatBytes(photoBytes), 13, style.muted),
                     () -> confirmClearReceiptCache(current, photoBytes));
         }
         if (Build.VERSION.SDK_INT >= 29) {
             LinearLayout team = tools.group("同行与同步");
-            tools.action(team, R.drawable.ic_ledger_join, "加入小队旅行", null, () -> openTeam(TeamSetupActivity.JOIN, null));
+            tools.action(team, R.drawable.ic_ledger_join, "加入小队", null, () -> openTeam(TeamSetupActivity.JOIN, null));
             List<LedgerStore.HistoricalPeer> historyPeers = store.historicalPeers(this);
             boolean canInviteCurrent = current != null && current.team != null && current.people() > 1 && store.teamReady(current);
             if (canInviteCurrent || !historyPeers.isEmpty()) {
@@ -664,10 +664,15 @@ public final class MainActivity extends LedgerActivity {
                                 canInviteCurrent ? current.id : null));
             }
             if (current != null && current.team != null && !store.teamReady(current) && !store.seatReleased(current)) {
-                tools.action(team, R.drawable.ic_ledger_seats, "查看登记进度", null,
+                tools.action(team, R.drawable.ic_ledger_seats, "登记进度", null,
                         () -> openTeam(TeamSetupActivity.JOIN, current.id));
             }
         }
+    }
+
+    private static String seatTitle(String name, int slot) {
+        String seat = "席位 " + (slot + 1);
+        return seat.equals(name) ? seat : name + "（" + seat + "）";
     }
 
     private void manageSeats(LedgerStore.Trip trip) {
@@ -679,38 +684,30 @@ public final class MainActivity extends LedgerActivity {
             }
             boolean hasOtherBound = seats.length() > 1;
             List<Boolean> occupiedFlags = new ArrayList<>();
-            List<String> names = new ArrayList<>();
+            List<String> titles = new ArrayList<>();
             List<String> labels = new ArrayList<>();
             for (int slot = 0; slot < trip.people(); slot++) {
                 boolean occupied = occupiedSet.contains(slot);
                 String member = trip.member(slot);
                 String name = trip.nameOf(member);
                 LedgerTotals.MemberPolicy rule = store.memberPolicy(trip, member);
-                String state = rule != null && rule.paused() ? " · 已离队" : "";
+                String state = rule != null && rule.paused() ? " · 已暂停平摊" : "";
                 occupiedFlags.add(occupied);
-                if (slot == 0) {
-                    labels.add(name + "（本人" + state + "）");
-                } else if (occupied) {
-                    labels.add(name + "（席位 " + (slot + 1) + " · 已绑定" + state + "）");
-                } else {
-                    String seatLabel = "席位 " + (slot + 1);
+                String status = slot == 0 ? "本人" : "已绑定";
+                if (slot > 0 && !occupied) {
                     String reserved = store.reservedSeatName(trip, slot);
-                    if (!reserved.isEmpty()) {
-                        name = reserved;
-                        labels.add(name + "（" + seatLabel + " · 待接管" + state + "）");
-                    } else {
-                        labels.add((name.equals(seatLabel) ? seatLabel + "（空席位" :
-                                name + "（" + seatLabel + " · 空席位") + state + "）");
-                    }
+                    if (!reserved.isEmpty()) name = reserved;
+                    status = reserved.isEmpty() ? "空闲" : "待接管";
                 }
-                names.add(name);
+                String title = seatTitle(name, slot);
+                titles.add(title);
+                labels.add((slot == 0 ? name : title) + " · " + status + state);
             }
-            AlertDialog picker = new AlertDialog.Builder(this).setTitle("管理小队席位")
+            AlertDialog picker = new AlertDialog.Builder(this).setTitle("管理席位")
                     .setItems(labels.toArray(new String[0]), (dialog, index) -> {
                         int slot = index;
                         String member = trip.member(slot);
-                        String label = names.get(index) + "（席位 " + (slot + 1) + "）";
-                        showSeatActions(trip, slot, member, label, occupiedFlags.get(index), hasOtherBound);
+                        showSeatActions(trip, slot, member, titles.get(index), occupiedFlags.get(index), hasOtherBound);
                     })
                     .setNegativeButton("关闭", null).show();
             style.alertActions(picker, LedgerStyle.Action.OUTLINE);
@@ -721,7 +718,7 @@ public final class MainActivity extends LedgerActivity {
 
     private void editMemberPolicy(LedgerStore.Trip trip, String member) {
         MidTripJoinSheet.show(this, store, trip, member, () -> {
-            toast("已更新 " + trip.nameOf(member) + " 的分摊起点");
+            toast("分摊起点已更新");
             render();
             teamTransport.recordsChanged();
         }, this::error);
@@ -738,17 +735,17 @@ public final class MainActivity extends LedgerActivity {
             error(failure);
             return;
         }
-        items.add("设置分摊起点（半途加入）");
+        items.add("分摊起点");
         handlers.add(() -> editMemberPolicy(trip, member));
         boolean paused = rule != null && rule.paused();
-        items.add(paused ? "归队，恢复平摊" : "离队，暂停平摊");
+        items.add(paused ? "恢复平摊" : "暂停平摊");
         handlers.add(() -> confirmParticipation(trip, member, rule, !paused));
         if (slot > 0 && occupied) {
-            items.add("释放该席位（换机接管）");
+            items.add("释放席位");
             handlers.add(() -> confirmReleaseSeat(trip, slot, label));
         } else if (slot > 0) {
-            items.add(hasOtherBound ? "删除空席位（当前不可缩减）" : "删除空席位并重算数据");
-            handlers.add(() -> confirmRemoveEmptySeat(trip, slot, hasOtherBound));
+            items.add("删除席位");
+            handlers.add(() -> confirmRemoveEmptySeat(trip, slot, label, hasOtherBound));
         }
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(label)
                 .setItems(items.toArray(new String[0]), (d, which) -> handlers.get(which).run())
@@ -759,17 +756,17 @@ public final class MainActivity extends LedgerActivity {
     private void confirmParticipation(LedgerStore.Trip trip, String member, LedgerTotals.MemberPolicy rule,
                                       boolean leave) {
         String name = trip.nameOf(member);
-        String action = leave ? "离队" : "归队";
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("确认 " + name + " " + action + "？")
-                .setMessage(leave ? "从现在起不再参与全员平摊。保留历史账目和设备同步，仍可代付、还款或指定分摊。"
-                        : "从现在起恢复全员平摊。离队期间的费用不会补摊。")
+        String action = leave ? "暂停" : "恢复";
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle(action + " " + name + " 的平摊？")
+                .setMessage(leave ? "即刻暂停全员平摊。保留历史账目及同步，仍可代付、还款和指定分摊。"
+                        : "即刻恢复全员平摊，暂停期间的支出不补摊。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认" + action, (dialog, which) -> {
+                .setPositiveButton(action, (dialog, which) -> {
                     try {
                         store.setMemberPaused(trip, member, rule, leave);
                         render();
                         teamTransport.recordsChanged();
-                        toast(name + " 已" + action);
+                        toast(name + " 已" + action + "平摊");
                     } catch (Exception failure) {
                         error(failure);
                     }
@@ -777,30 +774,29 @@ public final class MainActivity extends LedgerActivity {
         style.alertActions(confirm, LedgerStyle.Action.PRIMARY);
     }
 
-    private void confirmRemoveEmptySeat(LedgerStore.Trip trip, int seatIndex, boolean hasOtherBound) {
+    private void confirmRemoveEmptySeat(LedgerStore.Trip trip, int seatIndex, String label, boolean hasOtherBound) {
         if (hasOtherBound) {
-            AlertDialog notice = new AlertDialog.Builder(this).setTitle("暂无法删减空席位")
-                    .setMessage("当前已有其他已绑定队友设备，直接缩减人数会使已绑定队友的小队校验指纹变化并中断同步。\n\n如需让队友换机，请点击对应已绑定席位执行「释放」。")
-                    .setPositiveButton("知道了", null).show();
+            AlertDialog notice = new AlertDialog.Builder(this).setTitle("无法删除席位")
+                    .setMessage("已有队友绑定设备，删除席位将中断同步。换机请在原席位选择「释放席位」。")
+                    .setPositiveButton("关闭", null).show();
             style.alertActions(notice, LedgerStyle.Action.OUTLINE);
             return;
         }
-        String label = trip.nameOf(trip.member(seatIndex)) + "（席位 " + (seatIndex + 1) + "）";
         boolean toSolo = trip.people() - 1 == 1;
         String detail = toSolo
-                ? "删除后本旅行将变为单人账本：此前记录的共同支出会自动归为本人承担（总支出与现金余额不变，小队结算自动归零），并可直接查看统计报告，无需同步。"
-                : "小队将从 " + trip.people() + " 人缩至 " + (trip.people() - 1) + " 人，共同支出按剩余成员的分摊规则重算。";
-        detail += "\n\n原邀请将失效，已释放的旧设备可能无法重新加入。换机请保留席位。";
+                ? "将转为单人账本。共同支出全部由本人承担，小队结算清零。总支出和现金余额不变。"
+                : "小队将减至 " + (trip.people() - 1) + " 人，共同支出按剩余成员的分摊规则重算。";
+        detail += "\n\n原邀请将失效，旧设备可能无法重新加入。换机请保留席位。";
         Bundle draft = quickDrafts.form(trip.id);
         if (draft != null && (draft.containsKey("shares") || draft.containsKey("payments")))
             detail += "\n草稿中的多人付款和自定义分摊需重新设置。";
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除空席位 " + label + "？")
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除 " + label + "？")
                 .setMessage(detail)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认删除", (d, w) -> {
+                .setPositiveButton("删除", (d, w) -> {
                     try {
                         if (quickDrafts.isSubmitting(trip.id)) {
-                            toast("账目正在保存，请稍后再试");
+                            toast("账目保存中，请稍后重试");
                             return;
                         }
                         store.removeEmptySeat(trip, seatIndex);
@@ -808,7 +804,7 @@ public final class MainActivity extends LedgerActivity {
                         String key = "payer:" + trip.id;
                         if (uiPrefs.contains(key)) uiPrefs.edit().putString(key, QuickEntryDrafts.remapPayer(
                                 trip, seatIndex, uiPrefs.getString(key, trip.localPerson))).apply();
-                        toast(toSolo ? "已删除空席位，已转为单人账本" : "已删除空席位并更新小队人数");
+                        toast(toSolo ? "已转为单人账本" : "席位已删除");
                         render();
                         startSelectedSync();
                     } catch (Exception failure) {
@@ -820,15 +816,15 @@ public final class MainActivity extends LedgerActivity {
 
     private void confirmReleaseSeat(LedgerStore.Trip trip, int seatIndex, String label) {
         AlertDialog confirm = new AlertDialog.Builder(this).setTitle("释放 " + label + "？")
-                .setMessage("原设备将停止同步。新手机扫码后请使用原名接管，保留原账和分摊规则。若要停止平摊，请选择「离队」。")
+                .setMessage("原设备将停止同步，分摊规则不变。新设备扫码后可用原名接管账目。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认释放", (d, w) -> {
+                .setPositiveButton("释放", (d, w) -> {
                     try {
                         if (!store.releaseSeat(trip, seatIndex)) {
                             toast("席位已变更，请重新查看");
                             return;
                         }
-                        toast("已释放席位，可重新邀请加入");
+                        toast("席位已释放");
                         teamTransport.stop();
                         render();
                         startSelectedSync();
@@ -841,12 +837,12 @@ public final class MainActivity extends LedgerActivity {
     }
 
     private void confirmClearReceiptCache(LedgerStore.Trip trip, long bytes) {
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("清理本机小票图片缓存？")
-                .setMessage("将释放 " + formatBytes(bytes) + " 本地空间，所有文字账目流水与结算均完整保留。")
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("清理小票缓存？")
+                .setMessage("将清除本机小票图片，释放 " + formatBytes(bytes) + "。保留账目及结算记录。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确认清理", (d, w) -> {
+                .setPositiveButton("清理", (d, w) -> {
                     int cleared = store.receipts.clearLocalPhotos(trip.id);
-                    toast(cleared > 0 ? "已清理 " + cleared + " 张本地小票图片" : "没有可清理的缓存");
+                    toast(cleared > 0 ? "已清理 " + cleared + " 张小票图片" : "暂无缓存");
                     render();
                 }).show();
         style.alertActions(confirm, LedgerStyle.Action.DANGER);
@@ -957,7 +953,7 @@ public final class MainActivity extends LedgerActivity {
         }
         String teamSize = trip.people() + "人小队";
         String roster = String.join("、", names);
-        String members = store.seatReleased(trip) ? "本机席位已释放，已停止同步"
+        String members = store.seatReleased(trip) ? "席位已释放 · 同步已停止"
                 : teamSize + (roster.isEmpty() ? "" : " · " + roster);
         TextView detail = style.text(members, wide ? 16 : 14, style.muted);
         detail.setIncludeFontPadding(false);
@@ -1007,15 +1003,15 @@ public final class MainActivity extends LedgerActivity {
         try {
             startActivity(settings);
         } catch (android.content.ActivityNotFoundException ignored) {
-            toast("请在系统设置中打开旅行账本的应用权限。");
+            toast("请在系统设置中授予应用权限");
         }
     }
 
     private void confirmDeleteTrip(LedgerStore.Trip trip) {
         AlertDialog confirmation = new AlertDialog.Builder(this).setTitle("删除旅行？")
-                .setMessage("将从这台手机删除“" + trip.name + "”和它的全部本地记录。此操作无法撤销；同伴设备上的副本仍可在重新加入后同步。")
+                .setMessage("将删除「" + trip.name + "」及全部本机记录，无法撤销。重新加入后可同步同伴保留的记录。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("删除旅行", (dialog, which) -> {
+                .setPositiveButton("删除", (dialog, which) -> {
                     if (!store.deleteTrip(trip.id)) return;
                     quickDrafts.clearForm(trip.id);
                     receipts.clearDraft(trip.id, receipts.draft(trip.id));
@@ -1036,7 +1032,7 @@ public final class MainActivity extends LedgerActivity {
                     render();
                     startSelectedSync();
                     updateSync();
-                    toast("旅行及本机记录已删除");
+                    toast("本机旅行已删除");
                 }).show();
         style.alertActions(confirmation, LedgerStyle.Action.DANGER);
     }
@@ -1094,12 +1090,12 @@ public final class MainActivity extends LedgerActivity {
 
     private void waitingForTeam(LinearLayout body) {
         if (renderedReleased) {
-            text(body, "本机席位已释放，已停止同步。请在新设备上加入。", LedgerStyle.BODY, style.muted);
+            text(body, "席位已释放，请用新设备加入。", LedgerStyle.BODY, style.muted);
             return;
         }
         awaitingEnrollment = true;
         syncView = text(body, "等待首次登记", LedgerStyle.BODY, style.muted);
-        body.addView(button("查看登记进度", () -> openTeam(TeamSetupActivity.JOIN, currentTripId)), fullMargin());
+        body.addView(button("登记进度", () -> openTeam(TeamSetupActivity.JOIN, currentTripId)), fullMargin());
         updateSync();
     }
 
@@ -1120,7 +1116,7 @@ public final class MainActivity extends LedgerActivity {
         loading.setPadding(inset, 0, inset, 0);
         reviewContent.addView(loading, new FrameLayout.LayoutParams(-1, -2));
         loading.addView(style.tripTitleRow(trip.name, null), new LinearLayout.LayoutParams(-1, -2));
-        text(loading, "正在读取流水…", LedgerStyle.LABEL, style.muted);
+        text(loading, "读取流水中…", LedgerStyle.LABEL, style.muted);
         refreshReview(trip.id);
     }
 
@@ -1154,7 +1150,7 @@ public final class MainActivity extends LedgerActivity {
                     if (!acceptReview(generation)) return;
                     if (reviewPanel == null) {
                         reviewContent.removeAllViews();
-                        reviewContent.addView(button("重试读取流水", () -> refreshReview(tripId)),
+                        reviewContent.addView(button("重试", () -> refreshReview(tripId)),
                                 new FrameLayout.LayoutParams(-1, -2));
                     }
                     refreshIfDirty(tripId);
@@ -1280,7 +1276,7 @@ public final class MainActivity extends LedgerActivity {
         afterSave(trip, showingQuick);
         if (started) {
             LedgerStyle.hapticConfirm(getWindow().getDecorView());
-            if (undo) LedgerStyle.notice(this, "已撤销，内容已恢复到表单", snackbarHost);
+            if (undo) LedgerStyle.notice(this, "已撤销，草稿已恢复", snackbarHost);
             else if (saved != null) showUndoBanner(saved);
             else toast("已记账");
         }
@@ -1298,7 +1294,7 @@ public final class MainActivity extends LedgerActivity {
         banner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         banner.setElevation(dp(4));
 
-        TextView label = style.text("已记一笔 · " + saved.summary, LedgerStyle.LABEL, style.title);
+        TextView label = style.text("已记账 · " + saved.summary, LedgerStyle.LABEL, style.title);
         label.setTypeface(LedgerStyle.MEDIUM);
         label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         banner.addView(label, new LinearLayout.LayoutParams(0, -2, 1));

@@ -36,7 +36,7 @@ import java.util.TreeMap;
 /** TourTab glass bottom sheet for configuring mid-trip join AA participation without mutating payments or cash. */
 final class MidTripJoinSheet {
     private static final String[] MODES = {"after_join", "from_time", "all_history"};
-    private static final String[] MODE_LABELS = {"从现在起算", "按时间轴", "全部历史AA"};
+    private static final String[] MODE_LABELS = {"即刻起算", "指定时间", "全部历史"};
     private static final SimpleDateFormat SHORT_TIME = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
 
     private MidTripJoinSheet() {}
@@ -84,7 +84,7 @@ final class MidTripJoinSheet {
         title.setIncludeFontPadding(false);
         sheet.addView(title);
 
-        TextView subtitle = style.text("仅调整共同支出分摊，不影响付款与现金余额", LedgerStyle.CAPTION, style.muted);
+        TextView subtitle = style.text("仅调整共同支出的分摊范围", LedgerStyle.CAPTION, style.muted);
         subtitle.setPadding(0, style.dp(4), 0, style.dp(12));
         sheet.addView(subtitle);
 
@@ -163,10 +163,10 @@ final class MidTripJoinSheet {
         LinearLayout expandRow = new LinearLayout(activity);
         expandRow.setOrientation(LinearLayout.HORIZONTAL);
         expandRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView dragHint = style.text("拖动勾选框连选", 11, style.muted);
+        TextView dragHint = style.text("滑动连选", 11, style.muted);
         dragHint.setVisibility(View.INVISIBLE);
         expandRow.addView(dragHint, new LinearLayout.LayoutParams(0, -2, 1));
-        Button expandBtn = style.button("展开逐笔勾选 ▾", LedgerStyle.Action.QUIET, null);
+        Button expandBtn = style.button("逐笔选择 ▾", LedgerStyle.Action.QUIET, null);
         expandBtn.setTextSize(LedgerStyle.CAPTION);
         expandRow.addView(expandBtn, new LinearLayout.LayoutParams(-2, -2));
 
@@ -282,6 +282,7 @@ final class MidTripJoinSheet {
 
         LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(-1, -2);
         expLp.topMargin = style.dp(2);
+        if (totalCount == 0) expandRow.setVisibility(View.GONE);
         sheet.addView(expandRow, expLp);
 
         // Apple-Photos-style drag-select container for vertical range sweeping.
@@ -299,10 +300,6 @@ final class MidTripJoinSheet {
             builtRows[0] = true;
             checkContainer.removeAllViews();
             rowBoxes.clear();
-            if (displayExpenses.isEmpty()) {
-                checkContainer.addView(style.text("暂无共同支出记录", LedgerStyle.CAPTION, style.muted));
-                return;
-            }
             for (int i = 0; i < displayExpenses.size(); i++) {
                 LedgerStore.Event expense = displayExpenses.get(i);
                 CheckBox box = new CheckBox(activity);
@@ -331,8 +328,8 @@ final class MidTripJoinSheet {
             if (showTimeline) {
                 int p = seekBar.getProgress();
                 String label = p <= 0
-                        ? "起点：现在（倒退滑向右侧以纳入历史）"
-                        : "倒退至：" + SHORT_TIME.format(new Date(progressToTime.applyAsLong(p)));
+                        ? "向右滑动可纳入历史支出"
+                        : "起算时间 " + SHORT_TIME.format(new Date(progressToTime.applyAsLong(p)));
                 timeMarker.setText(label);
             }
             int includedCount = 0;
@@ -344,18 +341,18 @@ final class MidTripJoinSheet {
                 contributions.get(i).forEach((code, amount) ->
                         estimateByCur.merge(code, BigInteger.valueOf(amount), BigInteger::add));
             }
-            StringBuilder est = new StringBuilder();
+            StringBuilder est = new StringBuilder("预计分摊 ");
             if (estimateByCur.isEmpty()) {
-                est.append("预计承担 0");
+                est.append("0");
             } else {
-                est.append("预计承担 ");
                 int i = 0;
                 for (Map.Entry<String, BigInteger> entry : estimateByCur.entrySet()) {
                     if (i++ > 0) est.append(" · ");
                     est.append(Money.format(entry.getValue(), entry.getKey()));
                 }
             }
-            preview.setText("纳入 " + includedCount + " / " + totalCount + " 笔 · " + est);
+            preview.setText(totalCount == 0 ? "暂无共同支出"
+                    : "已选 " + includedCount + " / " + totalCount + " 笔 · " + est);
 
             if (listExpanded[0]) {
                 ensureRowsBuilt.run();
@@ -375,7 +372,7 @@ final class MidTripJoinSheet {
             listExpanded[0] = !listExpanded[0];
             listScroll.setVisibility(listExpanded[0] ? View.VISIBLE : View.GONE);
             dragHint.setVisibility(listExpanded[0] ? View.VISIBLE : View.INVISIBLE);
-            expandBtn.setText(listExpanded[0] ? "收起逐笔勾选 ▴" : "展开逐笔勾选 ▾");
+            expandBtn.setText(listExpanded[0] ? "收起明细 ▴" : "逐笔选择 ▾");
             updatePreviewAndRows[0].run();
         });
 
@@ -384,7 +381,7 @@ final class MidTripJoinSheet {
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
         actLp.topMargin = style.dp(10);
         Button cancel = style.button("取消", LedgerStyle.Action.QUIET, dialog::dismiss);
-        Button save = style.button("保存规则", LedgerStyle.Action.PRIMARY, () -> {
+        Button save = style.button("保存", LedgerStyle.Action.PRIMARY, () -> {
             try {
                 String mode = MODES[modeIndex[0]];
                 long eff = useSaveTime[0] ? System.currentTimeMillis() : effectiveAt[0];

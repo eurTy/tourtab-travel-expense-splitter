@@ -71,7 +71,7 @@ final class SettlementSheet {
         this.style = style;
         rateWidthLimit = Math.max(style.dp(56), fields.getLayoutParams().width * 2 / 5);
         this.settlement = settlement;
-        conflict = style.text("有账目待核对，暂按当前显示版本计算", LedgerStyle.CAPTION, style.warning);
+        conflict = style.text("账目待核对，暂按当前版本计算", LedgerStyle.CAPTION, style.warning);
         conflict.setVisibility(financialConflict ? View.VISIBLE : View.GONE);
         fields.addView(conflict, new LinearLayout.LayoutParams(-1, -2));
         rates = new TableLayout(form.getContext());
@@ -96,7 +96,7 @@ final class SettlementSheet {
         settlement = review.settlementAmounts;
         clearResult();
         rebuildRates();
-        if (hadResult) showError("待结算金额已更新，请重新计算");
+        if (hadResult) showError("结算金额已变更，请重新计算");
     }
 
     void chooseTarget(View anchor) {
@@ -160,7 +160,7 @@ final class SettlementSheet {
             result.addView(amount, new LinearLayout.LayoutParams(-1, -2));
         }
         if (shareScope != null) {
-            Button share = style.button("分享结算单", LedgerStyle.Action.OUTLINE, null);
+            Button share = style.button("分享结算", LedgerStyle.Action.OUTLINE, null);
             LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(-2, -2);
             shareSize.topMargin = style.dp(LedgerStyle.CONTROL_GAP);
             result.addView(share, shareSize);

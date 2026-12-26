@@ -60,7 +60,7 @@ final class SettlementShare {
     }
 
     private static void showFailure(Context context) {
-        Toast.makeText(context, "无法分享结算单，请重试", Toast.LENGTH_SHORT).show();
+        Toast.makeText(context, "分享失败，请重试", Toast.LENGTH_SHORT).show();
     }
 
     static Bitmap render(Context context, String tripName, String currency,
@@ -74,7 +74,7 @@ final class SettlementShare {
         card.rule(style.stroke);
 
         if (debts.isEmpty()) {
-            card.text(originalCurrency ? "当前统计范围内无需转账" : "折算后无需转账",
+            card.text(originalCurrency ? "无需转账" : "折算后无需转账",
                     38, style.title, Typeface.DEFAULT_BOLD, 24);
         }
         for (LedgerSettlement.Debt debt : debts) {

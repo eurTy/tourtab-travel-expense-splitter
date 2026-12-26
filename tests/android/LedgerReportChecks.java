@@ -164,6 +164,10 @@ final class LedgerReportChecks {
         equal("-1234", cashReview.cashTotal.get("KWD").toString(), "cash total retains negative balances");
         equal("17899", cashReview.balances.get(0).amounts.get("CNY").toString(), "first member cash is unchanged");
         equal("7000", cashReview.balances.get(1).amounts.get("CNY").toString(), "second member cash is unchanged");
+        equal("40000", cashReview.cashDeposits.get("CNY").toString(), "opening and top-up deposits");
+        equal("30000", cashReview.balances.get(0).deposits.get("CNY").toString(), "repayment is not a deposit");
+        equal("10000", cashReview.balances.get(1).deposits.get("CNY").toString(), "repaying preserves top-ups");
+        equal("0", cashReview.cashDeposits.getOrDefault("JPY", BigInteger.ZERO).toString(), "exchange is not a deposit");
 
         equal("冬日旅行", report.tripName, "trip name");
         equal("阿青、阿林、阿海", report.members, "member order");

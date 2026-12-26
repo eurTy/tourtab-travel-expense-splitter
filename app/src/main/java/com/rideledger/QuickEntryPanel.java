@@ -256,11 +256,11 @@ final class QuickEntryPanel extends LinearLayout {
             custom = null;
             updatePaymentSummary();
         });
-        splitCustom = splitSegment("自定义", v -> {
+        splitCustom = splitSegment("手动分摊", v -> {
             LedgerStyle.hapticTick(v);
             if (payments != null && payments.isMultiCurrency()) {
                 updatePaymentSummary();
-                showError.accept(new IllegalArgumentException("多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担"));
+                showError.accept(new IllegalArgumentException("多币种付款仅支持全员平摊或各自承担"));
                 return;
             }
             customPending = true;
@@ -360,11 +360,11 @@ final class QuickEntryPanel extends LinearLayout {
                 boolean personalMode = personal;
                 LedgerActions.CustomSplit split = custom;
                 String rawAmount = amount.getText().toString(), rawNote = note.value();
-                if (receipts.picking()) throw new IllegalStateException("正在读取小票，请稍候");
+                if (receipts.picking()) throw new IllegalStateException("正在读取小票…");
                 if (split != null && !code.equals(split.currency))
-                    throw new IllegalArgumentException("货币已更改，请重新确认自定义分摊");
+                    throw new IllegalArgumentException("币种已变更，请确认分摊金额");
                 if (actualPayments != null && !actualPayments.isMultiCurrency() && !code.equals(paymentCurrency))
-                    throw new IllegalArgumentException("货币已更改，请重新确认多人付款");
+                    throw new IllegalArgumentException("币种已变更，请确认多人付款");
                 String draft = receipts.draft(current.id);
                 Bundle submittedForm = snapshot();
                 drafts.beginSave(current.id, submittedForm);
@@ -414,10 +414,10 @@ final class QuickEntryPanel extends LinearLayout {
         cashActions = new LinearLayout(activity);
         cashActions.setBaselineAligned(false);
         cashCard.addView(cashActions, fullWidth(0));
-        addCashAction(LedgerReview.CASH_LABEL, R.drawable.ic_ledger_cash_in,
+        addCashAction("入账", R.drawable.ic_ledger_cash_in,
                 R.color.ledger_cash_in_bg, R.color.ledger_cash_in_fg, latestTrip, forms::moneyIn);
         if (trip.people() > 1)
-            addCashAction("成员还款", R.drawable.ic_ledger_cash_repayment,
+            addCashAction("还款", R.drawable.ic_ledger_cash_repayment,
                     R.color.ledger_cash_repay_bg, R.color.ledger_cash_repay_fg, latestTrip, forms::transfer);
         addCashAction("换汇", R.drawable.ic_ledger_cash_exchange,
                 R.color.ledger_cash_exchange_bg, R.color.ledger_cash_exchange_fg, latestTrip, forms::exchange);

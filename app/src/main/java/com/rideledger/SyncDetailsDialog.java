@@ -43,7 +43,7 @@ final class SyncDetailsDialog {
         body.setPadding(inset, style.dp(LedgerStyle.CONTROL_GAP), inset, inset);
         scroll.addView(body);
         AlertDialog shown = new AlertDialog.Builder(activity).setTitle("同步详情").setView(scroll)
-                .setNeutralButton("复制诊断", null)
+                .setNeutralButton("复制", null)
                 .setPositiveButton("关闭", null).create();
         dialog = shown;
         shown.setOnDismissListener(ignored -> { if (dialog == shown) clear(); });
@@ -52,6 +52,7 @@ final class SyncDetailsDialog {
         Button copy = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         if (copy != null) {
             style.styleAction(copy, LedgerStyle.Action.QUIET);
+            copy.setContentDescription("复制同步诊断");
             copy.setOnClickListener(v -> copyDiagnostics());
         }
     }
@@ -72,7 +73,7 @@ final class SyncDetailsDialog {
         ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
             clipboard.setPrimaryClip(ClipData.newPlainText("RideLedger 同步诊断", report.toString().trim()));
-            LedgerStyle.notice(activity, "已复制同步诊断信息");
+            LedgerStyle.notice(activity, "诊断信息已复制");
         }
     }
 
@@ -93,8 +94,8 @@ final class SyncDetailsDialog {
     void update(List<SyncEngine.PeerDetail> peers, boolean searching, int pendingReceipts) {
         if (!isShowing()) return;
         List<String> rows = new ArrayList<>();
-        String header = searching ? "正在查找队友" : "";
-        if (peers.isEmpty() && header.isEmpty()) header = "暂未获取队友的同步信息";
+        String header = searching ? "正在查找队友…" : "";
+        if (peers.isEmpty() && header.isEmpty()) header = "暂无同步信息";
         rows.add(header);
         for (SyncEngine.PeerDetail peer : peers) {
             rows.add(peer.name);
@@ -138,19 +139,19 @@ final class SyncDetailsDialog {
         if (!peer.registered) return "尚未登记";
         StringBuilder detail = new StringBuilder();
         if (peer.link != null && peer.link.active) {
-            detail.append("正在通过 ").append(ConnectionBadge.channelName(peer.link.channel)).append(" 核对");
-        } else if (peer.connecting) detail.append("正在尝试连接");
+            detail.append(ConnectionBadge.channelName(peer.link.channel)).append(" · 核对中");
+        } else if (peer.connecting) detail.append("连接中");
         else if (peer.link != null) {
-            detail.append("刚通过 ").append(ConnectionBadge.channelName(peer.link.channel)).append(" 连通");
+            detail.append(ConnectionBadge.channelName(peer.link.channel)).append(" · 刚刚连通");
         } else detail.append("无连接");
 
-        if (peer.pending > 0) detail.append("\n账目待确认 ").append(peer.pending).append(" 项变更");
-        else detail.append("\n暂无待确认的账目变更");
+        if (peer.pending > 0) detail.append("\n待确认 ").append(peer.pending).append(" 项变更");
+        else detail.append("\n暂无待确认变更");
         if (peer.checkedAt > 0) {
             detail.append("\n上次核对 ").append(time.format(new Date(peer.checkedAt)));
             if (peer.checkedChannel != null)
                 detail.append(" · ").append(ConnectionBadge.channelName(peer.checkedChannel));
-        } else detail.append("\n暂无核对时间");
+        } else detail.append("\n暂无核对记录");
         if (peer.failure != null) {
             detail.append("\n").append(ConnectionBadge.channelName(peer.failure.channel)).append(" · ")
                     .append(failureText(peer.failure.stage));
@@ -160,10 +161,10 @@ final class SyncDetailsDialog {
 
     private static String failureText(SyncEngine.FailureStage stage) {
         switch (stage) {
-            case CONNECT: return "上次未能建立连接";
-            case HANDSHAKE: return "上次连接后未完成握手";
+            case CONNECT: return "上次连接失败";
+            case HANDSHAKE: return "上次握手未完成";
             case LEDGER: return "上次账目核对中断";
-            case CONFIRMATION: return "上次未收到完整的保存确认";
+            case CONFIRMATION: return "上次保存确认不完整";
             case RECEIPTS: return "上次小票同步中断";
             default: throw new AssertionError(stage);
         }

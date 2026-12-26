@@ -39,7 +39,7 @@ public final class ReceiptCaptureActivity extends LedgerActivity implements Surf
         super.onCreate(state);
         String token = getIntent().getStringExtra(EXTRA_CAPTURE);
         if (!PeerIdentity.valid(token) || !ReceiptCamera.file(this, token).isFile()) {
-            Toast.makeText(this, "无法打开这笔小票的拍照页面", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "无法打开相机", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -99,7 +99,7 @@ public final class ReceiptCaptureActivity extends LedgerActivity implements Surf
     private void startPreview() {
         if (!resumed || !surfaceReady || isFinishing() || camera != null) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            showFailure("请授权相机后重新拍摄");
+            showFailure("请授权相机后重拍");
             return;
         }
         try {
@@ -124,7 +124,7 @@ public final class ReceiptCaptureActivity extends LedgerActivity implements Surf
             fitPreview(orientation, camera.getParameters().getPreviewSize());
             camera.setPreviewDisplay(preview.getHolder());
             camera.setErrorCallback((error, source) -> {
-                if (source == camera) showFailure("相机暂时不可用，请重试");
+                if (source == camera) showFailure("相机不可用，请重试");
             });
             camera.startPreview();
             shutter.setText("拍照");
@@ -143,7 +143,7 @@ public final class ReceiptCaptureActivity extends LedgerActivity implements Surf
             return;
         }
         takingPhoto = true;
-        shutter.setText("正在拍照");
+        shutter.setText("拍摄中");
         shutter.setEnabled(false);
         try {
             camera.takePicture(null, null, this::saveCapture);
@@ -160,7 +160,7 @@ public final class ReceiptCaptureActivity extends LedgerActivity implements Surf
             setResult(RESULT_OK);
             finish();
         } catch (IOException | RuntimeException failure) {
-            showFailure("小票照片未能保存，请重试");
+            showFailure("照片保存失败，请重试");
         }
     }
 

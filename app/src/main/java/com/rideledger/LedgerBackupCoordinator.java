@@ -26,10 +26,10 @@ final class LedgerBackupCoordinator {
     static final int REQUEST_IMPORT = 78;
 
     private enum ExportFormat {
-        TEXT("旅行日志（文本）", "text/plain", "-旅行日志.txt"),
-        CSV("旅行日志（CSV）", "text/csv", "-旅行日志.csv"),
+        TEXT("文本日志", "text/plain", "-旅行日志.txt"),
+        CSV("CSV 日志", "text/csv", "-旅行日志.csv"),
         BACKUP("账本备份", "text/plain", ".rlbackup.txt"),
-        ARCHIVE("账本备份（含小票）", "application/zip", ".rlbackup.zip");
+        ARCHIVE("完整备份（含小票）", "application/zip", ".rlbackup.zip");
 
         final String label, mime, suffix;
 
@@ -91,7 +91,7 @@ final class LedgerBackupCoordinator {
         catch (android.content.ActivityNotFoundException error) {
             exportTripId = null;
             exportFormat = ExportFormat.TEXT;
-            toast.accept("系统文件选择器不可用");
+            toast.accept("文件选择器不可用");
         }
     }
 
@@ -101,7 +101,7 @@ final class LedgerBackupCoordinator {
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "text/plain", "application/octet-stream"});
         try { activity.startActivityForResult(intent, REQUEST_IMPORT); }
         catch (android.content.ActivityNotFoundException error) {
-            toast.accept("系统文件选择器不可用");
+            toast.accept("文件选择器不可用");
         }
     }
 
@@ -138,7 +138,7 @@ final class LedgerBackupCoordinator {
                     if (snapshot.trip == null) throw new IOException("旅行不存在");
                     writeReceiptBackup(destination, snapshot);
                     status = snapshot.receipts.stream().anyMatch(entry -> !entry.digest.isEmpty() && !entry.available)
-                            ? "已备份，部分图片待同步" : "账本备份已保存";
+                            ? "已备份，部分图片待同步" : "备份已保存";
                 } else if (format == ExportFormat.BACKUP) {
                     LedgerStore.Snapshot snapshot = store.snapshot(tripId);
                     if (snapshot.trip == null) throw new IOException("旅行不存在");
@@ -146,10 +146,10 @@ final class LedgerBackupCoordinator {
                         if (stream == null) throw new IOException("无法打开文件");
                         LedgerBackup.write(stream, snapshot);
                     }
-                    status = "账本备份已保存";
+                    status = "备份已保存";
                 } else {
                     writeVisibleRecords(destination, tripId, format);
-                    status = "旅行日志已导出";
+                    status = "日志已导出";
                 }
             } catch (Exception error) { status = "导出失败，请重试"; }
             String message = status;
@@ -163,7 +163,7 @@ final class LedgerBackupCoordinator {
                 String name = displayName(source);
                 LedgerBackup.ParsedBackup parsed;
                 try (InputStream raw = activity.getContentResolver().openInputStream(source)) {
-                    if (raw == null) throw new IOException("无法读取所选文件");
+                    if (raw == null) throw new IOException("文件读取失败");
                     BufferedInputStream buffered = new BufferedInputStream(raw);
                     buffered.mark(4);
                     int b0 = buffered.read(), b1 = buffered.read();
@@ -175,7 +175,7 @@ final class LedgerBackupCoordinator {
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed()) return;
                     onImported.accept(imported);
-                    toast.accept("已导入旅行「" + imported.name + "」");
+                    toast.accept("已导入「" + imported.name + "」");
                 });
             } catch (Exception failure) {
                 activity.runOnUiThread(() -> {

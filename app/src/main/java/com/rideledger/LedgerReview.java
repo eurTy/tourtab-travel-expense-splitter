@@ -8,7 +8,6 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,11 +21,13 @@ final class LedgerReview {
         final int seatIndex;
         final String name;
         final Map<String, BigInteger> amounts;
+        final Map<String, BigInteger> deposits;
 
-        Balance(int seatIndex, String name, Map<String, BigInteger> amounts) {
+        Balance(int seatIndex, String name, Map<String, BigInteger> amounts, Map<String, BigInteger> deposits) {
             this.seatIndex = seatIndex;
             this.name = name;
             this.amounts = Collections.unmodifiableMap(amounts);
+            this.deposits = Collections.unmodifiableMap(deposits);
         }
     }
 
@@ -66,6 +67,7 @@ final class LedgerReview {
     final Map<String, BigInteger> spentMinor;
     final Map<ExpenseCategory, Map<String, BigInteger>> categoryTotals;
     final Map<String, BigInteger> cashTotal;
+    final Map<String, BigInteger> cashDeposits;
     final List<Balance> balances;
     final List<Row> records;
     final boolean hasReceipts;
@@ -80,6 +82,38 @@ final class LedgerReview {
         settlementAmounts = new LedgerSettlement(trip, summary);
         settlement = settlementAmounts.byCurrency();
         incomplete = summary.incomplete;
+        Map<String, Map<String, BigInteger>> depositsByMember = new HashMap<>();
+        Map<String, BigInteger> depositsByCurrency = new TreeMap<>();
+        List<Row> recordRows = new ArrayList<>();
+        Map<String, LedgerReceipts.Entry> byExpense = new HashMap<>();
+        for (LedgerReceipts.Entry receipt : receipts)
+            if (!receipt.digest.isEmpty()) byExpense.put(receipt.eventId, receipt);
+        boolean includesReceipts = false, conflicts = false;
+        int pendingImages = 0;
+        Map<ExpenseCategory, Map<String, BigInteger>> categories = new EnumMap<>(ExpenseCategory.class);
+        SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
+        for (LedgerStore.Event event : summary.visible) {
+            boolean shared = "expense".equals(event.kind) && !"personal".equals(event.data.optString("mode"));
+            String filter = event.kind;
+            if (shared) filter = "shared";
+            if ("opening".equals(filter) || "topup".equals(filter)) {
+                // Match the report's funding column. Exchanges and repayments move existing cash.
+                filter = CASH_FILTER;
+                String currency = event.data.optString("currency");
+                BigInteger amount = BigInteger.valueOf(event.data.optLong("amount"));
+                depositsByMember.computeIfAbsent(event.data.optString("person"), key -> new TreeMap<>())
+                        .merge(currency, amount, BigInteger::add);
+                depositsByCurrency.merge(currency, amount, BigInteger::add);
+            }
+            LedgerReceipts.Entry receipt = byExpense.get(event.id);
+            boolean pending = receipt != null && (!receipt.available || receipt.confirmed < trip.people() - 1);
+            if (pending) pendingImages++;
+            recordRows.add(describe(trip, event, filter, clock, receipt, pending, categories));
+            includesReceipts |= receipt != null;
+            conflicts |= !event.financialOptions.isEmpty();
+        }
+        records = Collections.unmodifiableList(recordRows);
+        cashDeposits = Collections.unmodifiableMap(depositsByCurrency);
         List<Balance> balanceRows = new ArrayList<>();
         Map<String, BigInteger> totalByCurrency = new TreeMap<>();
         for (int i = 0; i < trip.people(); i++) {
@@ -94,31 +128,12 @@ final class LedgerReview {
                 amounts.put(code, value);
                 totalByCurrency.merge(code, value, BigInteger::add);
             });
-            balanceRows.add(new Balance(i, name, amounts));
+            balanceRows.add(new Balance(i, name, amounts,
+                    depositsByMember.getOrDefault(member, Collections.emptyMap())));
         }
         cashTotal = Collections.unmodifiableMap(totalByCurrency);
         balances = Collections.unmodifiableList(balanceRows);
-        List<Row> recordRows = new ArrayList<>();
-        Map<String, LedgerReceipts.Entry> byExpense = new HashMap<>();
-        for (LedgerReceipts.Entry receipt : receipts)
-            if (!receipt.digest.isEmpty()) byExpense.put(receipt.eventId, receipt);
-        boolean includesReceipts = false, conflicts = false;
-        int pendingImages = 0;
-        Map<ExpenseCategory, Map<String, BigInteger>> categories = new EnumMap<>(ExpenseCategory.class);
-        SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
-        for (LedgerStore.Event event : summary.visible) {
-            boolean shared = "expense".equals(event.kind) && !"personal".equals(event.data.optString("mode"));
-            String filter = event.kind;
-            if (shared) filter = "shared";
-            if ("opening".equals(filter) || "topup".equals(filter)) filter = CASH_FILTER;
-            LedgerReceipts.Entry receipt = byExpense.get(event.id);
-            boolean pending = receipt != null && (!receipt.available || receipt.confirmed < trip.people() - 1);
-            if (pending) pendingImages++;
-            recordRows.add(describe(trip, event, filter, clock, receipt, pending, categories));
-            includesReceipts |= receipt != null;
-            conflicts |= !event.financialOptions.isEmpty();
-        }
-        records = Collections.unmodifiableList(recordRows);
+
         Map<String, BigInteger> spent = new TreeMap<>();
         for (Map<String, BigInteger> amounts : categories.values())
             amounts.forEach((code, amount) -> spent.merge(code, amount, BigInteger::add));
@@ -141,11 +156,10 @@ final class LedgerReview {
         return values;
     }
 
-    Map<Balance, String> cashPercentages(String currency) {
-        Map<Balance, BigInteger> parts = new LinkedHashMap<>();
-        for (Balance balance : balances)
-            parts.put(balance, balance.amounts.getOrDefault(currency, BigInteger.ZERO));
-        return LedgerPercentages.labels(parts, cashTotal.getOrDefault(currency, BigInteger.ZERO));
+    /** Fraction of this account's deposits still on hand, or -1 when no ratio is meaningful. */
+    static float cashRemainingRatio(BigInteger deposited, BigInteger balance) {
+        if (deposited.signum() <= 0 || balance.signum() < 0 || balance.compareTo(deposited) > 0) return -1f;
+        return (float) (balance.doubleValue() / deposited.doubleValue());
     }
 
     static Row withFields(LedgerStore.Trip trip, Row source, JSONObject fields) {

@@ -49,7 +49,7 @@ public final class ReceiptCamera extends ContentProvider {
             try {
                 return ReceiptImage.importPhoto(resolver, candidate);
             } catch (IOException | RuntimeException unreadable) {
-                failure = new IOException("无法读取相机返回的照片", unreadable);
+                failure = new IOException("照片读取失败", unreadable);
             }
         }
         if (result != null) {
@@ -57,7 +57,7 @@ public final class ReceiptCamera extends ContentProvider {
                     : result.getParcelableExtra("data");
             if (thumbnail != null) return ReceiptImage.importBitmap(thumbnail);
         }
-        throw new IOException("相机没有返回可用照片，请重新拍照或从相册选择", failure);
+        throw new IOException("未获取照片，请重拍或从相册选择", failure);
     }
 
     @Override public boolean onCreate() { return true; }

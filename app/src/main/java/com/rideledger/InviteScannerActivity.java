@@ -31,7 +31,7 @@ import java.util.concurrent.Executors;
 @SuppressWarnings("deprecation")
 public final class InviteScannerActivity extends LedgerActivity implements SurfaceHolder.Callback {
     static final String EXTRA_INVITE = "com.rideledger.QR_INVITE";
-    private static final String AIM = "将队友的小队二维码放入取景框";
+    private static final String AIM = "请对准邀请二维码";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final Runnable nextFrame = this::requestFrame;
@@ -80,7 +80,7 @@ public final class InviteScannerActivity extends LedgerActivity implements Surfa
         FormInput.fitActivityWindow(getWindow(), root);
         setContentView(root);
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
-            hint.setText("请返回加入页授权相机，或从相册选择二维码。");
+            hint.setText("请返回授权相机或从相册选图");
     }
 
     @Override protected void onResume() {
@@ -119,7 +119,7 @@ public final class InviteScannerActivity extends LedgerActivity implements Surfa
             Camera.CameraInfo info = new Camera.CameraInfo();
             int id = preferredCamera(info);
             if (id < 0) {
-                hint.setText("此设备没有可用相机，可以返回粘贴邀请码。");
+                hint.setText("无可用相机，请返回使用令牌");
                 return;
             }
             camera = Camera.open(id);
@@ -211,7 +211,7 @@ public final class InviteScannerActivity extends LedgerActivity implements Surfa
                     finish();
                     return;
                 }
-                if (invite != null) hint.setText("请对准旅行账本的小队邀请二维码。");
+                if (invite != null) hint.setText("请扫描本应用的邀请二维码");
                 main.postDelayed(nextFrame, 90);
             });
         });
@@ -219,7 +219,7 @@ public final class InviteScannerActivity extends LedgerActivity implements Surfa
 
     private void showCameraFailure() {
         closePreview();
-        hint.setText("相机暂时无法打开，可以返回粘贴邀请码。");
+        hint.setText("相机启动失败，请返回使用令牌");
     }
 
     private void closePreview() {

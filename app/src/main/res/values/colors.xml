@@ -50,6 +50,7 @@
     <color name="ledger_cat_meals">#A54A24</color>
     <color name="ledger_cat_supplies">#9A518E</color>
     <color name="ledger_cat_other">#555555</color>
+    <color name="ledger_cash_usage">#303D51</color>
     <color name="ledger_member_1">#3D4D95</color>
     <color name="ledger_member_2">#8A3758</color>
     <color name="ledger_member_3">#667710</color>

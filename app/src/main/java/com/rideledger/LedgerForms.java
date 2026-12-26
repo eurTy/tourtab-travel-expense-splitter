@@ -91,10 +91,10 @@ final class LedgerForms {
             @Override public void afterTextChanged(Editable value) { updateTotal.run(); }
         });
         updateTotal.run();
-        showSheet("自定义分摊", null, form, "完成", (dialog, confirm, cancel, error) -> {
+        showSheet("手动分摊", null, form, "完成", (dialog, confirm, cancel, error) -> {
             try {
                 LedgerActions.CustomSplit split = readSplit(trip, code, inputs);
-                if (split.total == 0) throw new IllegalArgumentException("分摊合计必须大于零");
+                if (split.total == 0) throw new IllegalArgumentException("分摊合计须大于零");
                 apply.accept(split);
                 dialog.dismiss();
             } catch (Exception failure) { editError(error, failure); }
@@ -139,7 +139,7 @@ final class LedgerForms {
                     (candidate.received.isEmpty() ? "" : " → " + candidate.received) +
                     "\n" + candidate.people + (candidate.split.isEmpty() ? "" : "\n" + candidate.split);
         }
-        chooseVersion("选择账目版本", labels, index -> chooseNoteVersion(trip, record, versions.get(index)));
+        chooseVersion("账目版本", labels, index -> chooseNoteVersion(trip, record, versions.get(index)));
     }
 
     private void chooseNoteVersion(LedgerStore.Trip trip, LedgerReview.Row record, JSONObject financial) {
@@ -150,8 +150,8 @@ final class LedgerForms {
         }
         String[] labels = new String[notes.size()];
         for (int i = 0; i < notes.size(); i++)
-            labels[i] = notes.get(i).isEmpty() ? "（空备注）" : ExpenseCategory.visibleNote(notes.get(i));
-        chooseVersion("选择备注版本", labels, index -> openVersion(trip, record, financial, notes.get(index)));
+            labels[i] = notes.get(i).isEmpty() ? "无备注" : ExpenseCategory.visibleNote(notes.get(i));
+        chooseVersion("备注版本", labels, index -> openVersion(trip, record, financial, notes.get(index)));
     }
 
     private void chooseVersion(String title, String[] choices, Consumer<Integer> select) {
@@ -195,13 +195,13 @@ final class LedgerForms {
         payer.setContentDescription("付款人");
         int selection = initialPayments != null ? trip.people() : Math.max(0, trip.indexOf(data.optString("payer")));
         updateExpensePayer(payer, trip, selection, false);
-        addChoiceRow(payment, "谁付款", payer);
+        addChoiceRow(payment, "付款人", payer);
         ExpensePaymentFields actual = new ExpensePaymentFields(activity, this, style, trip,
                 () -> value(currency), initialCode, initialPayments);
         payment.addView(actual, new TableLayout.LayoutParams(-1, -2));
         TextView splitCaption = text(form, "分摊规则", LedgerStyle.LABEL, style.muted);
         ((LinearLayout.LayoutParams) splitCaption.getLayoutParams()).topMargin = dp(LedgerStyle.CONTROL_GAP);
-        String[] modeLabels = {"全员平摊", "仅付款人", "自定义分摊"};
+        String[] modeLabels = {"全员平摊", "仅付款人", "手动分摊"};
         Button[] modeButtons = new Button[modeLabels.length];
         int[] selectedMode = {0};
         SelectionTrack modeRow = style.segments();
@@ -247,7 +247,7 @@ final class LedgerForms {
             try {
                 String code = Money.code(value(currency));
                 total.setText("合计  " + Money.format(readSplit(trip, code, inputs).total, code));
-            } catch (Exception error) { total.setText("请检查货币和分摊金额"); }
+            } catch (Exception error) { total.setText("请核对币种与分摊金额"); }
         };
         TextWatcher watcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
@@ -340,7 +340,7 @@ final class LedgerForms {
 
     private void moneyIn(LedgerStore.Trip trip, LedgerReview.Row record) {
         LinearLayout form = form();
-        Spinner person = personChoice(form, trip, "现金持有人");
+        Spinner person = personChoice(form, trip, "持有人");
         LinearLayout amountBox = new LinearLayout(activity);
         LinearLayout currencyBox = amountColumns(form, amountBox);
         EditText amount = compactAmount(amountBox, "金额", "");
@@ -353,7 +353,7 @@ final class LedgerForms {
         }
         FormInput.next(amount, currency);
         FormInput.done(currency);
-        showRecordForm(trip, record, LedgerReview.CASH_LABEL, form, () -> {
+        showRecordForm(trip, record, "入账", form, () -> {
             String code = Money.code(currency.getText().toString());
             String member = trip.member(person.getSelectedItemPosition()), rawAmount = value(amount);
             return () -> {
@@ -383,7 +383,7 @@ final class LedgerForms {
         }
         FormInput.next(amount, currency);
         FormInput.done(currency);
-        showRecordForm(trip, record, "记录成员还款", form, () -> {
+        showRecordForm(trip, record, "还款", form, () -> {
             String code = Money.code(currency.getText().toString());
             String payer = trip.member(from.getSelectedItemPosition()), receiver = trip.member(to.getSelectedItemPosition());
             String rawAmount = value(amount);
@@ -404,12 +404,12 @@ final class LedgerForms {
                 : new String[]{data.optString("fromCurrency"), data.optString("toCurrency")};
         LinearLayout fromBox = new LinearLayout(activity);
         LinearLayout fromCodeBox = amountColumns(form, fromBox);
-        EditText fromAmount = compactAmount(fromBox, "付出金额", "");
-        EditText fromCurrency = currencyField(fromCodeBox, trip.id, "付出货币", defaults[0], false, record == null);
+        EditText fromAmount = compactAmount(fromBox, "换出金额", "");
+        EditText fromCurrency = currencyField(fromCodeBox, trip.id, "换出货币", defaults[0], false, record == null);
         LinearLayout toBox = new LinearLayout(activity);
         LinearLayout toCodeBox = amountColumns(form, toBox);
-        EditText toAmount = compactAmount(toBox, "得到金额", "");
-        EditText toCurrency = currencyField(toCodeBox, trip.id, "得到货币", defaults[1], false, record == null);
+        EditText toAmount = compactAmount(toBox, "换入金额", "");
+        EditText toCurrency = currencyField(toCodeBox, trip.id, "换入货币", defaults[1], false, record == null);
         if (data != null) {
             selectPerson(person, trip, data, "person");
             setAmount(fromAmount, data, "fromAmount", defaults[0]);
@@ -419,7 +419,7 @@ final class LedgerForms {
         FormInput.next(fromCurrency, toAmount);
         FormInput.done(toAmount);
         FormInput.done(toCurrency);
-        showRecordForm(trip, record, "记录换汇", form, () -> {
+        showRecordForm(trip, record, "换汇", form, () -> {
             String from = Money.code(fromCurrency.getText().toString());
             String to = Money.code(toCurrency.getText().toString());
             String member = trip.member(person.getSelectedItemPosition());
@@ -446,7 +446,7 @@ final class LedgerForms {
 
     private void showRecordForm(LedgerStore.Trip trip, LedgerReview.Row record, String title, View form, EditInput input) {
         String subtitle = record == null ? null : record.type + "  ·  " + record.time;
-        showSheet(record == null ? title : "编辑记录", subtitle, form, record == null ? "保存" : "保存修改",
+        showSheet(record == null ? title : "编辑记录", subtitle, form, "保存",
                 (dialog, confirm, cancel, error) -> submitForm(trip, dialog, confirm, cancel, input, error));
     }
 
@@ -503,7 +503,7 @@ final class LedgerForms {
         sheet.setExtraCurrencies(extraCurrencies);
         currency.historyButton.setContentDescription("选择结算币种");
         currency.historyButton.setOnClickListener(sheet::chooseTarget);
-        showSheet("汇率设置", null, form, "应用并计算", (dialog, confirm, cancel, error) -> {
+        showSheet("汇率设置", null, form, "应用", (dialog, confirm, cancel, error) -> {
             if (!confirm.isEnabled()) return;
             sheet.calculate(error, (base, quotes, expected, display) -> {
                 TripRates[] result = new TripRates[1];
@@ -536,7 +536,7 @@ final class LedgerForms {
         if (settlementSheet != null && settlementSheet.tripId.equals(tripId)
                 && activeForm != null && activeForm.isShowing()) {
             activeForm.dismiss();
-            LedgerStyle.notice(activity, "同伴更新了账本，请重新核对结算");
+            LedgerStyle.notice(activity, "账本已更新，请复核结算");
         }
     }
 
@@ -688,7 +688,7 @@ final class LedgerForms {
 
     private void editError(TextView error, Exception failure) {
         error.setTextColor(style.warning);
-        error.setText(failure.getMessage() == null ? "无法保存，请检查后重试" : failure.getMessage());
+        error.setText(failure.getMessage() == null ? "保存失败，请重试" : failure.getMessage());
         error.setVisibility(View.VISIBLE);
     }
 

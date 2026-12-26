@@ -40,7 +40,7 @@ final class ReceiptImage {
                                 Math.max(1, (int) ((long) height * MAX_SIDE / longest)));
                 })
                 : decodeLegacy(resolver, uri);
-        if (bitmap == null) throw new IOException("无法读取这张照片");
+        if (bitmap == null) throw new IOException("照片读取失败");
         try { return compress(bitmap); }
         finally { bitmap.recycle(); }
     }
@@ -65,7 +65,7 @@ final class ReceiptImage {
             try { photo = jpeg(scaled, 75); }
             finally { if (scaled != bitmap) scaled.recycle(); }
         }
-        if (photo.length > MAX_BYTES) throw new IOException("照片过大，请选择另一张");
+        if (photo.length > MAX_BYTES) throw new IOException("照片过大，请重选");
         return photo;
     }
 
@@ -75,7 +75,7 @@ final class ReceiptImage {
         try (InputStream stream = resolver.openInputStream(uri)) {
             BitmapFactory.decodeStream(stream, null, options);
         }
-        if (options.outWidth <= 0 || options.outHeight <= 0) throw new IOException("无法读取这张照片");
+        if (options.outWidth <= 0 || options.outHeight <= 0) throw new IOException("照片读取失败");
         options.inSampleSize = 1;
         while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > MAX_SIDE)
             options.inSampleSize *= 2;
@@ -110,20 +110,20 @@ final class ReceiptImage {
 
     static ReceiptImage fromJpeg(byte[] photo) throws IOException {
         if (photo == null || photo.length == 0 || photo.length > MAX_BYTES)
-            throw new IOException("小票照片大小无效");
+            throw new IOException("照片尺寸无效");
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(photo, 0, photo.length, options);
         if (!"image/jpeg".equals(options.outMimeType) || options.outWidth <= 0 || options.outHeight <= 0 ||
                 Math.max(options.outWidth, options.outHeight) > MAX_SIDE)
-            throw new IOException("小票照片格式无效");
+            throw new IOException("照片格式无效");
         options.inSampleSize = 1;
         while (Math.min(options.outWidth, options.outHeight) / options.inSampleSize >= THUMB_SIDE * 2 &&
                 Math.max(options.outWidth, options.outHeight) / options.inSampleSize > THUMB_SIDE * 2)
             options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
         Bitmap preview = BitmapFactory.decodeByteArray(photo, 0, photo.length, options);
-        if (preview == null) throw new IOException("无法生成小票缩略图");
+        if (preview == null) throw new IOException("缩略图生成失败");
         Bitmap thumb = ThumbnailUtils.extractThumbnail(preview, THUMB_SIDE, THUMB_SIDE);
         try { return new ReceiptImage(photo, jpeg(thumb, 80)); }
         finally {
@@ -147,7 +147,7 @@ final class ReceiptImage {
     private static byte[] jpeg(Bitmap bitmap, int quality) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, buffer))
-            throw new IOException("无法保存小票照片");
+            throw new IOException("照片保存失败");
         return buffer.toByteArray();
     }
 }

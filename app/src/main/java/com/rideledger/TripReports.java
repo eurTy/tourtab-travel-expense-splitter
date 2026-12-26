@@ -82,7 +82,7 @@ final class TripReports {
             } catch (RuntimeException error) {
                 main.post(() -> {
                     if (canShow(request))
-                        LedgerStyle.notice(activity, "无法读取旅行报告，请重试");
+                        LedgerStyle.notice(activity, "报告读取失败，请重试");
                 });
             }
         });

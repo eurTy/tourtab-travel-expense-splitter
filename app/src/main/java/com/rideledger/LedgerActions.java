@@ -90,7 +90,7 @@ final class LedgerActions {
                 throw new IllegalArgumentException(trip.nameOf(trip.member(i)) + "的金额格式有误，请检查小数位数");
             }
             catch (IllegalArgumentException error) {
-                throw new IllegalArgumentException("付款金额不能小于零");
+                throw new IllegalArgumentException("付款金额不得为负");
             }
             if (share > 0) entries.put(trip.member(i), new ExpensePayments.Entry(code, share));
         }
@@ -109,7 +109,7 @@ final class LedgerActions {
                 throw new IllegalArgumentException(trip.nameOf(trip.member(i)) + "的金额格式有误，请检查小数位数");
             }
             catch (IllegalArgumentException error) {
-                throw new IllegalArgumentException(label + "金额不能小于零");
+                throw new IllegalArgumentException(label + "金额不得为负");
             }
             if (share > LedgerStore.MAX_TEAM_AMOUNT - total)
                 throw new IllegalArgumentException(label + "合计超出金额范围");
@@ -168,7 +168,7 @@ final class LedgerActions {
             data.put("splitOrder", new JSONArray(restoredOrder));
         }
         if (payments != null && payments.isMultiCurrency()) {
-            if (split != null) throw new IllegalArgumentException("多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担");
+            if (split != null) throw new IllegalArgumentException("多币种付款仅支持全员平摊或各自承担");
             long primaryAmount = payments.total;
             String mode = personal ? "personal" : "shared";
             JSONObject sharesByCur = new JSONObject();
@@ -194,12 +194,12 @@ final class LedgerActions {
         long amount;
         if (split != null) {
             if (!trip.id.equals(split.tripId) || !trip.team.fingerprint.equals(split.team) || !code.equals(split.currency))
-                throw new IllegalArgumentException("请重新确认自定义分摊");
-            if (split.total <= 0) throw new IllegalArgumentException("分摊合计必须大于零");
+                throw new IllegalArgumentException("请重新确认分摊金额");
+            if (split.total <= 0) throw new IllegalArgumentException("分摊总额须大于零");
             amount = split.total;
         } else amount = payments == null ? Money.parse(rawAmount, code) : payments.total;
         if (payments != null && payments.total != amount)
-            throw new IllegalArgumentException("付款合计和分摊合计必须一致");
+            throw new IllegalArgumentException("实付与分摊总额须一致");
         String mode = split != null ? "custom" : personal ? "personal" : "shared";
         data.put("currency", code).put("amount", amount)
                 .put("mode", mode).put("note", note.trim());
@@ -233,7 +233,7 @@ final class LedgerActions {
 
     void transfer(LedgerStore.Trip trip, String from, String to, String rawCurrency, String rawAmount,
                   LedgerStore.Event original) throws Exception {
-        if (from.equals(to)) throw new IllegalArgumentException("请选择不同的付款人和收款人");
+        if (from.equals(to)) throw new IllegalArgumentException("收付款人不能相同");
         String code = Money.code(rawCurrency);
         save(trip, "transfer", new JSONObject().put("from", from).put("to", to)
                 .put("currency", code).put("amount", Money.parse(rawAmount, code)), original);
@@ -247,7 +247,7 @@ final class LedgerActions {
     void exchange(LedgerStore.Trip trip, String member, String rawFrom, String rawTo,
                   String fromAmount, String toAmount, LedgerStore.Event original) throws Exception {
         String from = Money.code(rawFrom), to = Money.code(rawTo);
-        if (from.equals(to)) throw new IllegalArgumentException("请选择两种不同货币");
+        if (from.equals(to)) throw new IllegalArgumentException("换入与换出币种须不同");
         save(trip, "exchange", new JSONObject().put("person", member)
                 .put("fromCurrency", from).put("fromAmount", Money.parse(fromAmount, from))
                 .put("toCurrency", to).put("toAmount", Money.parse(toAmount, to)), original);

@@ -277,103 +277,30 @@ final class LedgerCharts {
         }
     }
 
-    /** Thin rounded stacked bar showing proportional shares across teammates. */
-    static final class StackedBalanceBar extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final int trackColor;
-        private List<Slice> segments = Collections.emptyList();
-        private double total;
-        private float progress = 1f;
-        private ValueAnimator animator;
-
-        StackedBalanceBar(Context context, LedgerStyle style) {
-            super(context);
-            trackColor = style.soft;
-        }
-
-        void setSegments(List<Slice> data) {
-            List<Slice> copy = new ArrayList<>();
-            double sum = 0d;
-            for (Slice s : data) {
-                if (s.value > 0d) {
-                    copy.add(s);
-                    sum += s.value;
-                }
-            }
-            segments = copy;
-            total = sum;
-            if (animator != null) animator.cancel();
-            if (ValueAnimator.areAnimatorsEnabled() && total > 0d) {
-                progress = 0f;
-                animator = ValueAnimator.ofFloat(0f, 1f);
-                animator.setDuration(360);
-                animator.setInterpolator(LedgerStyle.EASE);
-                animator.addUpdateListener(anim -> {
-                    progress = (float) anim.getAnimatedValue();
-                    invalidate();
-                });
-                animator.start();
-            } else {
-                progress = 1f;
-                invalidate();
-            }
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            float r = h / 2f;
-            paint.setColor(trackColor);
-            rect.set(0f, 0f, w, h);
-            canvas.drawRoundRect(rect, r, r, paint);
-            if (total <= 0d || segments.isEmpty()) return;
-            float density = getResources().getDisplayMetrics().density;
-            float minSeg = 3f * density;
-            float gap = segments.size() > 1 ? 2f * density : 0f;
-            float[] widths = new float[segments.size()];
-            float rawTotal = 0f;
-            for (int i = 0; i < segments.size(); i++) {
-                float seg = (float) (segments.get(i).value / total * w);
-                widths[i] = seg > 0f && seg < minSeg ? minSeg : seg;
-                rawTotal += widths[i];
-            }
-            float usable = Math.max(1f, w - gap * (segments.size() - 1));
-            float scale = rawTotal > 0f ? usable / rawTotal : 0f;
-            float x = 0f;
-            float limit = w * progress;
-            for (int i = 0; i < segments.size(); i++) {
-                float segW = widths[i] * scale;
-                if (segW > 0f && x < limit) {
-                    float right = Math.min(limit, x + segW);
-                    paint.setColor(segments.get(i).color);
-                    rect.set(x, 0f, right, h);
-                    canvas.drawRoundRect(rect, r, r, paint);
-                }
-                x += segW + gap;
-            }
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            if (animator != null) animator.cancel();
-            super.onDetachedFromWindow();
-        }
-    }
-
     /** Thin rounded horizontal proportional bar for categories, member comparisons, and cash mini-bars. */
     static final class RatioBar extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private final int trackColor;
+        private final float minFillHeightRatio;
         private int fillColor;
         private float targetRatio;
         private float shownRatio;
         private ValueAnimator animator;
 
         RatioBar(Context context, LedgerStyle style, int fillColor, float ratio) {
+            this(context, style, fillColor, ratio, .85f);
+        }
+
+        static RatioBar cashBalance(Context context, LedgerStyle style, int color, float remaining) {
+            // Do not round a small remaining balance up to a minimum visible segment.
+            return new RatioBar(context, style, color, remaining, 0f);
+        }
+
+        private RatioBar(Context context, LedgerStyle style, int fillColor, float ratio, float minFillHeightRatio) {
             super(context);
             trackColor = style.soft;
+            this.minFillHeightRatio = minFillHeightRatio;
             this.fillColor = fillColor;
             setRatio(ratio, fillColor, true);
         }
@@ -408,7 +335,7 @@ final class LedgerCharts {
             rect.set(0f, 0f, w, h);
             canvas.drawRoundRect(rect, r, r, paint);
             if (shownRatio > 0f) {
-                float fillW = Math.max(h * 0.85f, w * shownRatio);
+                float fillW = Math.max(h * minFillHeightRatio, w * shownRatio);
                 paint.setColor(fillColor);
                 rect.set(0f, 0f, Math.min(w, fillW), h);
                 canvas.drawRoundRect(rect, r, r, paint);

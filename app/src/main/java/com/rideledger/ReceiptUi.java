@@ -114,7 +114,7 @@ final class ReceiptUi {
     private byte[] readDraft(String token) throws IOException {
         File file = cacheFile("receipt-draft", token);
         if (file.length() <= 0 || file.length() > ReceiptImage.MAX_BYTES)
-            throw new IOException("暂存小票已失效，请重新选择或移除");
+            throw new IOException("小票已失效，请重选或移除");
         return Files.readAllBytes(file.toPath());
     }
 
@@ -172,7 +172,7 @@ final class ReceiptUi {
 
     private void paint(ReceiptButton button, boolean attached) {
         button.setTag(null);
-        String hint = attached ? "查看小票，长按管理" : "拍照添加小票，长按从相册选择";
+        String hint = attached ? "查看小票，长按管理" : "拍摄小票，长按从相册选择";
         button.setContentDescription(hint);
         button.setTooltipText(hint);
         button.setBackground(style.rounded(attached ? style.surface : Color.TRANSPARENT, 0, CAMERA_BUTTON_RADIUS));
@@ -190,7 +190,7 @@ final class ReceiptUi {
     private void press(ReceiptButton button, String tripId, String eventId, boolean longPress) {
         if (picking()) {
             if (selection.importing || selection.request == 0) {
-                LedgerStyle.notice(activity, "正在处理小票，请稍候");
+                LedgerStyle.notice(activity, "正在处理小票…");
                 return;
             }
             // A new press can replace a picker that left no result. A late result keeps its own request code.
@@ -231,7 +231,7 @@ final class ReceiptUi {
     }
 
     private void menu(ReceiptButton button, String tripId, String eventId, String draft) {
-        style.showChoices(button, java.util.Arrays.asList("重新拍照", "从相册选择", "移除小票"), -1, index -> {
+        style.showChoices(button, java.util.Arrays.asList("重拍", "相册", "移除"), -1, index -> {
             if (picking() || !button.isAttachedToWindow()) return;
             switch (index) {
                 case 0: select(tripId, eventId, button, true); break;
@@ -268,7 +268,7 @@ final class ReceiptUi {
         if (request != CAMERA_PERMISSION) return false;
         if (!picking()) return true;
         if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera();
-        else finishSelection(new IOException("未授权相机，长按相机图标可从相册选择"));
+        else finishSelection(new IOException("相机未授权，长按图标可选取照片"));
         return true;
     }
 
@@ -282,7 +282,7 @@ final class ReceiptUi {
                     .putExtra(ReceiptCaptureActivity.EXTRA_CAPTURE, selection.captureToken);
             activity.startActivityForResult(camera, selection.nextRequest());
         } catch (IOException | RuntimeException unavailable) {
-            finishSelection(new IOException("无法打开相机，长按小票入口可从相册选择", unavailable));
+            finishSelection(new IOException("相机无法启动，长按图标可选取照片", unavailable));
         }
     }
 
@@ -306,7 +306,7 @@ final class ReceiptUi {
         if (result != Activity.RESULT_OK) { finishSelection(null); return true; }
         Uri uri = data == null ? null : data.getData();
         String tripId = selection.tripId, eventId = selection.eventId, capture = selection.captureToken;
-        if (capture == null && uri == null) { finishSelection(new IOException("没有收到照片")); return true; }
+        if (capture == null && uri == null) { finishSelection(new IOException("未获取照片")); return true; }
         selection.importing = true;
         images.execute(() -> {
             try {
@@ -320,7 +320,7 @@ final class ReceiptUi {
                     activity.runOnUiThread(() -> saveDraft(tripId, token, image.thumb));
                 }
             } catch (IOException | RuntimeException failure) {
-                String message = capture == null ? "无法保存小票，请重新选择" : "没有保存小票，请重新拍照或从相册选择";
+                String message = capture == null ? "小票保存失败，请重选" : "小票保存失败，请重拍或从相册选择";
                 activity.runOnUiThread(() -> finishSelection(new IOException(message, failure)));
             }
         });
@@ -334,7 +334,7 @@ final class ReceiptUi {
             replaceDraft(tripId, token);
             if (ui != null && ui.targetButton != null) {
                 ui.paintDraft(ui.targetButton, token, thumb);
-                LedgerStyle.notice(ui.activity, "小票已附上");
+                LedgerStyle.notice(ui.activity, "已添加小票");
             }
         }
         finishSelection(null);
@@ -342,7 +342,7 @@ final class ReceiptUi {
 
     private void changeReceipt(String tripId, String eventId, ReceiptImage image) {
         LedgerStore.Trip trip = store.getTrip(tripId);
-        if (trip == null) { finishSelection(new IOException("这趟旅行已删除")); return; }
+        if (trip == null) { finishSelection(new IOException("旅行已删除")); return; }
         actions.submit(() -> actions.receipt(trip, eventId, image), () -> {
             ReceiptUi ui = selection.ui;
             if (ui != null && ui.targetButton != null) {
@@ -481,7 +481,7 @@ final class ReceiptUi {
                 });
             }
             addPreviewAction(actionsBar, "重拍", LedgerStyle.Action.OUTLINE, dialog, retake, false);
-            addPreviewAction(actionsBar, "相册更换", LedgerStyle.Action.OUTLINE, dialog, pickGallery, true);
+            addPreviewAction(actionsBar, "相册", LedgerStyle.Action.OUTLINE, dialog, pickGallery, true);
             addPreviewAction(actionsBar, "移除", LedgerStyle.Action.DANGER, dialog, remove, true);
             frame.addView(actionsBar, new LinearLayout.LayoutParams(-1, -2));
         }
@@ -505,7 +505,7 @@ final class ReceiptUi {
                     return;
                 }
                 if (display != null) image.display(display);
-                else { dialog.dismiss(); error.accept(new IOException("暂时无法打开小票")); }
+                else { dialog.dismiss(); error.accept(new IOException("无法打开小票")); }
             });
         });
     }

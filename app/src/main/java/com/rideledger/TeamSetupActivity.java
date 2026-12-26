@@ -164,7 +164,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         ready = retry = changeName = otherTrip = null;
         qr = null;
         LedgerStore.Trip current = trip();
-        String heading = JOIN.equals(mode) ? "加入小队旅行" : current == null ? "创建小队旅行" : "邀请同伴";
+        String heading = JOIN.equals(mode) ? "加入小队" : current == null ? "新建旅行" : "邀请同伴";
         ScrollView scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int inset = style.contentInset(MeasureSpec.getSize(widthSpec), LedgerStyle.PAGE_INSET,
@@ -246,7 +246,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             codeSize.topMargin = codeSize.bottomMargin = dp(LedgerStyle.CONTROL_GAP);
             body.addView(qr, codeSize);
             showInvitation(current);
-            button(body, "令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
+            button(body, "复制令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
         }
         ready = button(body, "开始记账", LedgerStyle.Action.PRIMARY, () -> { selectResult(); finish(); });
         if (!pastPeers.isEmpty()) {
@@ -256,7 +256,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             divParams.topMargin = dp(16);
             divParams.bottomMargin = dp(10);
             body.addView(divider, divParams);
-            text(body, "历史同伴（" + pastPeers.size() + " 位）", LedgerStyle.LABEL, style.muted)
+            text(body, "历史同伴 · " + pastPeers.size() + " 位", LedgerStyle.LABEL, style.muted)
                     .setTypeface(LedgerStyle.MEDIUM);
             StringBuilder names = new StringBuilder();
             for (int i = 0; i < pastPeers.size(); i++) {
@@ -265,7 +265,7 @@ public final class TeamSetupActivity extends LedgerActivity {
                 names.append(p.name).append(p.synced ? "（曾同步）" : "");
             }
             text(body, names.toString(), LedgerStyle.CAPTION, style.ink);
-            button(body, "与历史同伴快速新建小队", LedgerStyle.Action.OUTLINE, () -> {
+            button(body, "再次组队", LedgerStyle.Action.OUTLINE, () -> {
                 transport.stop();
                 mode = CREATE;
                 tripId = null;
@@ -283,7 +283,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         java.util.Set<String> chosen = new java.util.LinkedHashSet<>();
         for (LedgerStore.HistoricalPeer peer : peers) {
             TextView row = style.text(
-                    peer.name + " · " + peer.tripCount + "趟" + (peer.synced ? " · 已同步" : ""),
+                    peer.name + " · " + peer.tripCount + " 次同行" + (peer.synced ? " · 曾同步" : ""),
                     LedgerStyle.LABEL, style.ink);
             row.setMinHeight(dp(44));
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -329,7 +329,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         try {
             String code = creator.invite(current);
             qr.setImageBitmap(InviteQr.image(code, dp(280)));
-        } catch (Exception error) { text(body, "无法生成二维码，请检查旅行信息。", LedgerStyle.LABEL, style.warning); }
+        } catch (Exception error) { text(body, "二维码生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning); }
     }
 
     private void showTextInvite(LedgerStore.Trip current) {
@@ -352,7 +352,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(24), 0, dp(24), 0);
-        text(content, copied ? "已复制到剪贴板" : "可长按复制令牌", LedgerStyle.LABEL, style.primary);
+        text(content, copied ? "令牌已复制" : "长按复制令牌", LedgerStyle.LABEL, style.primary);
         TextView token = text(content, code, LedgerStyle.LABEL, style.ink);
         token.setTextIsSelectable(true);
         token.setBackground(style.glass(LedgerStyle.CONTROL_RADIUS));
@@ -368,13 +368,13 @@ public final class TeamSetupActivity extends LedgerActivity {
     private void joining(LedgerStore.Trip current) {
         if (current == null) {
             button(body, "扫码加入", LedgerStyle.Action.PRIMARY, this::openScanner);
-            button(body, "从相册选二维码", LedgerStyle.Action.OUTLINE, () -> {
+            button(body, "相册选图", LedgerStyle.Action.OUTLINE, () -> {
                 Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
                         .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
                 try { startActivityForResult(pick, IMAGE); }
-                catch (ActivityNotFoundException ignored) { updateText(status, "此设备没有可用的图片选择器，可使用令牌。"); }
+                catch (ActivityNotFoundException ignored) { updateText(status, "相册不可用，请使用令牌"); }
             });
-            tokenToggle = button(body, "令牌", LedgerStyle.Action.QUIET, () -> setTokenExpanded(!tokenExpanded));
+            tokenToggle = button(body, "令牌加入", LedgerStyle.Action.QUIET, () -> setTokenExpanded(!tokenExpanded));
             manual = new EditText(this);
             manual.setContentDescription("备用令牌");
             manual.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -394,7 +394,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         } else {
             tripLabels(body, current);
             text(body, "本人名称 · " + current.nameOf(current.localPerson), LedgerStyle.BODY, style.ink);
-            status = text(body, "正在加入小队…", LedgerStyle.LABEL, style.muted);
+            status = text(body, "正在加入…", LedgerStyle.LABEL, style.muted);
             joinHelp = text(body, "", LedgerStyle.LABEL, style.muted);
             history = text(body, "", LedgerStyle.LABEL, style.muted);
             retry = button(body, "重试连接", LedgerStyle.Action.PRIMARY, () -> {
@@ -404,13 +404,13 @@ public final class TeamSetupActivity extends LedgerActivity {
                 transport.select(trip());
                 refresh();
             });
-            if (current.team.openSeats) changeName = button(body, "修改本人名称", LedgerStyle.Action.OUTLINE, () -> {
+            if (current.team.openSeats) changeName = button(body, "修改名称", LedgerStyle.Action.OUTLINE, () -> {
                 try {
                     chooseInvitation(store.inviteCode(trip()));
                     name.setText(current.joinName);
                 } catch (Exception error) { inline(error); }
             });
-            otherTrip = button(body, "加入其他旅行", LedgerStyle.Action.PRIMARY, () -> chooseInvitation(null));
+            otherTrip = button(body, "另选旅行", LedgerStyle.Action.PRIMARY, () -> chooseInvitation(null));
         }
     }
 
@@ -447,13 +447,13 @@ public final class TeamSetupActivity extends LedgerActivity {
                     @Override public void afterTextChanged(Editable value) { }
                 });
             } else {
-                text(identity, "请选择名单里的本人名称", LedgerStyle.LABEL, style.muted);
+                text(identity, "请选择本人名称", LedgerStyle.LABEL, style.muted);
                 String[] names = new String[preview.people() - 1];
                 for (int i = 0; i < names.length; i++) names[i] = preview.nameOf(preview.member(i + 1));
                 seat = choices(identity, names);
                 seat.setOnCheckedChangeListener((group, id) -> updateText(status, ""));
             }
-            button(identity, "确认并加入", LedgerStyle.Action.PRIMARY, this::submitJoin);
+            button(identity, "确认加入", LedgerStyle.Action.PRIMARY, this::submitJoin);
             updateText(status, "");
         } catch (Exception error) {
             invitation = null;
@@ -465,7 +465,7 @@ public final class TeamSetupActivity extends LedgerActivity {
 
     private void setTokenExpanded(boolean expanded) {
         tokenExpanded = expanded;
-        tokenToggle.setText(expanded ? "令牌  ▴" : "令牌  ▾");
+        tokenToggle.setText(expanded ? "令牌加入  ▴" : "令牌加入  ▾");
         tokenToggle.setContentDescription(expanded ? "收起备用令牌" : "展开备用令牌");
         manual.setVisibility(expanded ? View.VISIBLE : View.GONE);
         readToken.setVisibility(expanded ? View.VISIBLE : View.GONE);
@@ -509,7 +509,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (textInviteDialog != null) textInviteDialog.dismiss();
             body.removeAllViews();
             text(body, current.name, LedgerStyle.SECTION_TITLE, style.title);
-            status = text(body, "本机席位已释放，请在新设备上加入", LedgerStyle.BODY, style.muted);
+            status = text(body, "席位已释放，请用新设备加入", LedgerStyle.BODY, style.muted);
             return;
         }
         if (JOIN.equals(mode)) {
@@ -524,8 +524,8 @@ public final class TeamSetupActivity extends LedgerActivity {
                     joinFailure.reason == TeamProtocol.Admission.Reason.ORIGINAL_NAME_REQUIRED;
             boolean nameUsed = !enrolled && changeName != null && joinFailure != null &&
                     (originalRequired || joinFailure.reason == TeamProtocol.Admission.Reason.NAME_IN_USE);
-            String help = full ? "换机或重装后，请组织者释放原席位，再用原名加入" :
-                    nameUsed && !originalRequired ? "有空位时可换名，以新成员身份加入" : "";
+            String help = full ? "换机或重装后，请组织者释放席位，再用原名加入" :
+                    nameUsed && !originalRequired ? "如有空位，可更名后以新成员身份加入" : "";
             updateText(joinHelp, help);
             joinHelp.setVisibility(help.isEmpty() ? View.GONE : View.VISIBLE);
             retry.setVisibility(!enrolled && !full && !nameUsed && (expired || joinFailure != null) ? View.VISIBLE : View.GONE);
@@ -535,7 +535,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             boolean receiving = enrolled && !transport.initialHistoryReceived() && transport.receivingInitialHistory() &&
                     now - joinedAt < TeamJoiner.HISTORY_WAIT_MILLIS;
             String historyLabel = !enrolled || transport.initialHistoryReceived() ? "" : receiving ?
-                    "正在接收历史账目…" : "与队友连通后会自动补齐历史账目";
+                    "正在同步历史账目…" : "连接后自动补齐历史账目";
             updateText(history, historyLabel);
             history.setVisibility(historyLabel.isEmpty() ? View.GONE : View.VISIBLE);
             if (enrolled && started && !receiving && now - joinedAt >= TeamJoiner.RETURN_MILLIS) {
@@ -555,7 +555,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             boolean complete = members.size() == current.people();
             ready.setVisibility(complete ? View.VISIBLE : View.GONE);
             updateText(status, complete ? "小队已就绪" : now - startedAt >= TeamJoiner.WAIT_MILLIS ?
-                    "可分享二维码或令牌" : "正在等待队友登记");
+                    "可分享二维码或令牌" : "等待队友登记");
             if (!complete && now - startedAt < TeamJoiner.WAIT_MILLIS)
                 refreshAt(startedAt + TeamJoiner.WAIT_MILLIS);
         } catch (Exception error) { inline(error); }
@@ -577,7 +577,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request != CAMERA_PERMISSION || isFinishing() || tripId != null) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openScanner();
-        else updateText(status, "相机权限未开启，可以从相册选择二维码。");
+        else updateText(status, "未授权相机，请从相册选图");
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -588,7 +588,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (code != null) readInvite(code);
         } else if (request == IMAGE && data.getData() != null) {
             Uri image = data.getData();
-            updateText(status, "正在识别二维码…");
+            updateText(status, "识别中…");
             decoder.execute(() -> {
                 String code = null;
                 try { code = InviteQr.readImage(getContentResolver(), image); } catch (Exception ignored) { }
@@ -596,14 +596,14 @@ public final class TeamSetupActivity extends LedgerActivity {
                 main.post(() -> {
                     if (isDestroyed() || isFinishing() || identity == null) return;
                     if (InviteQr.isTeamCode(decoded)) readInvite(decoded);
-                    else updateText(status, "图片里没有读到有效的小队二维码。");
+                    else updateText(status, "未识别到有效邀请二维码");
                 });
             });
         }
     }
 
     private void selectResult() { setResult(RESULT_OK, new Intent().putExtra(TRIP, tripId)); }
-    private void inline(Exception error) { updateText(status, error.getMessage() == null ? "暂时无法完成，请重试。" : error.getMessage()); }
+    private void inline(Exception error) { updateText(status, error.getMessage() == null ? "操作失败，请重试" : error.getMessage()); }
     private String value(EditText field) { return field.getText().toString().trim(); }
     private int dp(int value) { return style.dp(value); }
 

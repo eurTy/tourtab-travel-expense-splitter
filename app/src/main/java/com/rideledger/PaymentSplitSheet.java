@@ -90,7 +90,7 @@ final class PaymentSplitSheet {
 
     void show(Runnable onDismiss) {
         if (dialog != null && dialog.isShowing()) return;
-        String title = sheetMode == Mode.MULTI_PAYER ? "多人付款" : "自定义分摊";
+        String title = sheetMode == Mode.MULTI_PAYER ? "多人付款" : "手动分摊";
         dialog = forms.showSheet(title, null, content, "完成", (sheet, confirm, cancel, error) -> {
             try {
                 if (sheetMode == Mode.MULTI_PAYER) {
@@ -104,16 +104,16 @@ final class PaymentSplitSheet {
                     apply.accept(new Result(initialPayer, initialPersonal, keptCustom, nextPayments, nextPayments.primaryCurrency()));
                 } else {
                     LedgerActions.CustomSplit split = readSplit();
-                    if (split.total == 0) throw new IllegalArgumentException("分摊合计必须大于零");
+                    if (split.total == 0) throw new IllegalArgumentException("分摊合计须大于零");
                     if (initialPayments != null && split.total != initialPayments.total) {
-                        throw new IllegalArgumentException("分摊合计需与多人实付合计一致（"
+                        throw new IllegalArgumentException("分摊合计须等于实付金额（"
                                 + Money.format(initialPayments.total, initialPaymentCurrency) + "）");
                     }
                     apply.accept(new Result(initialPayer, false, split, initialPayments, initialPaymentCurrency));
                 }
                 sheet.dismiss();
             } catch (Exception failure) {
-                error.setText(failure.getMessage() == null ? "请检查输入金额" : failure.getMessage());
+                error.setText(failure.getMessage() == null ? "请核对金额" : failure.getMessage());
                 error.setVisibility(View.VISIBLE);
             }
         });
@@ -142,7 +142,7 @@ final class PaymentSplitSheet {
         splitCurrency = Money.code(code.isEmpty() ? currencyCode : code);
         String displayCurrency = splitCurrency;
         if (initialPayments != null && initialPayments.isMultiCurrency()) {
-            TextView hint = style.text("多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担",
+            TextView hint = style.text("多币种付款仅支持全员平摊或各自承担",
                     LedgerStyle.CAPTION, style.muted);
             content.addView(hint, fullWidth(8));
         } else if (initialPayments != null && !initialPaymentCurrency.isEmpty()) {
