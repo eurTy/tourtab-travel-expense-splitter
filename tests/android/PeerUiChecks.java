@@ -81,11 +81,12 @@ final class PeerUiChecks {
                 instrumentation.runOnMainSync(() -> {
                     View root = activity.getWindow().getDecorView();
                     TextView noRecords = text(root, "还没有记录");
-                    TextView settled = text(root, "目前已结清");
+                    TextView noSpending = text(reviewSection(root, "总支出"), "暂无支出");
                     require(text(root, "本机已保存\n暂无同伴核对时间") != null, "offline review misrepresented its peer state");
-                    require(noRecords != null && settled != null && noRecords.getTextSize() == settled.getTextSize()
-                            && noRecords.getCurrentTextColor() == style.title && settled.getCurrentTextColor() == style.muted,
-                            "empty ledger headline and settlement status did not use their theme roles");
+                    require(noRecords != null && noSpending != null && noRecords.getTextSize() == noSpending.getTextSize()
+                            && noRecords.getCurrentTextColor() == style.title && noSpending.getCurrentTextColor() == style.muted
+                            && text(root, "0 笔") != null && !containsText(root, "待结算"),
+                            "empty ledger headline, spending, or settlement status is inconsistent");
                     require(text(root, "去记一笔").performClick(), "empty ledger did not open quick entry");
                 });
                 instrumentation.runOnMainSync(() -> {
@@ -160,7 +161,7 @@ final class PeerUiChecks {
                             checkCashBalanceGroups(card, "CNY", "0.00", "0.00", "0.00");
                         }
                     }
-                    for (String filter : new String[]{"全部", "支出", "换汇"}) {
+                    for (String filter : new String[]{"全部", "支出", "入账", "换汇"}) {
                         TextView chip = text(review, filter);
                         require(chip != null && ((android.widget.LinearLayout.LayoutParams) chip.getLayoutParams()).weight == 1 &&
                                 chip.getParent().getParent() instanceof android.widget.HorizontalScrollView,
@@ -176,12 +177,12 @@ final class PeerUiChecks {
                 waitForText(instrumentation, activity, "4 笔");
                 instrumentation.runOnMainSync(() -> {
                     View root = activity.getWindow().getDecorView();
-                    require(text(root, "现金管理") == null &&
-                            text(root, "成员还款") == null && text(root, "换汇") == null,
+                    require(text(root, "现金管理") == null && text(root, "成员还款") == null &&
+                            countText(root, "换汇") == 1 && description(root, "换汇") == null,
                             "cash actions still appeared in review");
                     checkCashBalanceGroups(reviewSection(root, "现金余额"), "USD", "7.50", "0.00", "7.50");
                     View history = reviewSection(root, "旅行记录");
-                    require(text(history, "现金入账").performClick(), "cash history filter was missing");
+                    require(text(history, "入账").performClick(), "cash history filter was missing");
                     require(text(history, "2 / 4 笔") != null && recordContaining(history, "现金入账 +10.00 USD") != null &&
                             recordContaining(history, "现金入账 +2.50 USD") != null,
                             "opening and top-up were not both included in cash history");
@@ -454,15 +455,28 @@ final class PeerUiChecks {
                     instrumentation.runOnMainSync(() -> {
                         View root = activity.getWindow().getDecorView();
                         hasDetails.set(recordContaining(root, "分摊：甲 36.00 · 乙 23.00") != null &&
-                                text(root, "甲 → 乙") != null);
+                                text(root, "1 笔 · 1 笔待结算") != null);
                     });
                     if (!hasDetails.get()) SystemClock.sleep(40);
                 } while (!hasDetails.get() && SystemClock.elapsedRealtime() < deadline);
-                require(hasDetails.get(), "review lost the detail or reversed the repayment");
+                require(hasDetails.get(), "review lost the custom split detail or the outstanding debt count");
                 LedgerStore.Summary summary = store.summary(trip.id);
                 require(summary.spent.get("CNY") == 5900L && summary.teamNet.get("m1").get("CNY") == -3600L
                         && summary.teamCash.get("m2").get("CNY") == -5900L,
                         "custom split changed the total, payer cash or repayment amount");
+                List<LedgerSettlement.Debt> debts = new LedgerSettlement(trip, summary).byCurrency();
+                require(debts.size() == 1 && "甲".equals(debts.get(0).payer) && "乙".equals(debts.get(0).recipient)
+                                && debts.get(0).amounts.equals(java.util.Collections.singletonList("36.00 CNY")),
+                        "custom split reversed the repayment or changed its value");
+                instrumentation.runOnMainSync(() -> {
+                    clickDraftPages(activity, "旅行");
+                    openTripReport(activity, trip.name);
+                });
+                waitForDialog(instrumentation, "旅行统计报告", dialog ->
+                                text(dialog, "应付 -36.00 CNY") != null && text(dialog, "应收 +36.00 CNY") != null
+                                        && text(dialog, "调整汇率 ›") != null,
+                        "the report omitted the single-currency rate action or the custom member balances");
+                clickWindow(instrumentation, "旅行统计报告", "返回");
                 instrumentation.runOnMainSync(() -> {
                     View root = activity.getWindow().getDecorView();
                     text(root, "记账").performClick();
@@ -611,12 +625,22 @@ final class PeerUiChecks {
             try {
                 waitForText(instrumentation, activity, "保存");
                 TripStatistics unsynced = TripStatistics.load(context, store, trip.id);
-                require(unsynced.pending && unsynced.report.records.isEmpty(), "stats counted unsynced local expenses");
+                require(unsynced.pending && unsynced.report.records.size() == 2 &&
+                                unsynced.report.records.stream().anyMatch(row -> meal.id.equals(row.id) &&
+                                        "36.50 CNY".equals(row.amount) && "【餐食】 午餐".equals(row.note)) &&
+                                unsynced.report.records.stream().anyMatch(row -> fare.id.equals(row.id) &&
+                                        "200 JPY".equals(row.amount)),
+                        "the local report omitted or duplicated unsynced expenses");
                 instrumentation.runOnMainSync(() -> {
                     clickDraftPages(activity, "旅行");
                     openTripReport(activity, trip.name);
                 });
-                clickWindow(instrumentation, "尚有账目待同步", "返回");
+                waitForDialog(instrumentation, "旅行统计报告", dialog ->
+                                text(dialog, "含待同步账目 · 按本机当前记录统计") != null &&
+                                text(dialog, "2 笔") != null && text(dialog, "导出数据") != null &&
+                                text(dialog, "消费分类") != null && text(dialog, "尚有账目待同步") == null,
+                        "the pending report failed to display the current local snapshot and its scope");
+                clickWindow(instrumentation, "旅行统计报告", "返回");
 
                 PeerSync sync = transport(activity).nearby;
                 teamExchange(sync, companion, peer, other);
@@ -626,16 +650,30 @@ final class PeerUiChecks {
                 actions.expense(trip, trip.localPerson, "USD", "5", true, "未同步的支出");
                 TripStatistics pending = TripStatistics.load(context, store, trip.id);
                 require(pending.pending && pending.report.records.size() == 2 && pending.report.records.stream()
-                                .anyMatch(row -> "36.50 CNY".equals(row.amount) && "【餐食】 午餐".equals(row.note)) &&
-                                pending.report.records.stream().anyMatch(row -> "200 JPY".equals(row.amount)),
-                        "pending edits or deletions changed the confirmed report before sync");
+                                .anyMatch(row -> meal.id.equals(row.id) && "40.00 CNY".equals(row.amount) &&
+                                        "【住宿】 房费".equals(row.note)) &&
+                                pending.report.records.stream().anyMatch(row -> "5.00 USD".equals(row.amount)) &&
+                                pending.report.records.stream().noneMatch(row -> fare.id.equals(row.id)),
+                        "the pending report lost an edit, revived a deletion or omitted a new expense");
                 List<LedgerSettlement.Debt> reportDebts = pending.report.settlement.byCurrency();
-                require(reportDebts.size() == 1 && reportDebts.get(0).amounts.equals(java.util.List.of("18.25 CNY")) &&
+                require(reportDebts.size() == 1 && "乙".equals(reportDebts.get(0).payer) &&
+                                "甲".equals(reportDebts.get(0).recipient) &&
+                                reportDebts.get(0).amounts.equals(java.util.Collections.singletonList("20.00 CNY")) &&
                                 pending.settlementShareScope().get(0).contains("待同步"),
-                        "the share used unconfirmed changes rather than the displayed report");
+                        "the settlement and share scope do not match the pending report");
                 instrumentation.runOnMainSync(() -> openTripReport(activity, trip.name));
-                clickWindow(instrumentation, "消费分类", "汇率结算");
-                clickWindow(instrumentation, "计算结算", "取消");
+                waitForDialog(instrumentation, "旅行统计报告", dialog ->
+                                text(dialog, "调整汇率 ›") != null && text(dialog, "成员付款与承担") != null,
+                        "the report omitted its member rate action");
+                instrumentation.runOnMainSync(() -> {
+                    View dialog = windowWithText("旅行统计报告");
+                    View actionRow = (View) text(dialog, "调整汇率 ›").getParent();
+                    require(containsText(actionRow, "结算币种 ") && actionRow.performClick(),
+                            "the rate action did not open from its settlement currency row");
+                });
+                waitForDialog(instrumentation, "汇率设置", dialog -> text(dialog, "应用并计算") != null &&
+                        description(dialog, "选择结算币种") != null, "rate settings are missing");
+                clickWindow(instrumentation, "汇率设置", "取消");
                 instrumentation.runOnMainSync(() -> {
                     View window = windowWithText("旅行统计报告");
                     View share = window == null ? null : text(window, "一键分享结算");
@@ -1009,7 +1047,9 @@ final class PeerUiChecks {
                     }
                     return openBadgeTestSocket(listener);
                 }));
-                awaitBadge(instrumentation, activity, wifiBadge, 4000);
+                // A newly advertised route may deliberately yield 3.5 s before the first dial.
+                // Allow the same handshake budget as the subsequent Bluetooth route.
+                awaitBadge(instrumentation, activity, wifiBadge, 7000);
                 sync.offer(new PeerRoutePolicy.Endpoint("bluetooth:badge-test", PeerRoutePolicy.Channel.BLUETOOTH, route, true, () -> {
                     bluetoothDials.incrementAndGet();
                     return openBadgeTestSocket(listener);
@@ -1073,13 +1113,30 @@ final class PeerUiChecks {
     private static void awaitBadge(Instrumentation instrumentation, Activity activity, String expected, long timeout) {
         long deadline = SystemClock.elapsedRealtime() + timeout;
         java.util.concurrent.atomic.AtomicBoolean matched = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<String> current = new java.util.concurrent.atomic.AtomicReference<>();
         do {
-            instrumentation.runOnMainSync(() -> matched.set(
-                    description(activity.getWindow().getDecorView(), expected) instanceof ConnectionBadge));
+            instrumentation.runOnMainSync(() -> {
+                ConnectionBadge badge = connectionBadge(activity.getWindow().getDecorView());
+                current.set(badge == null ? "<missing>" : String.valueOf(badge.getContentDescription()));
+                matched.set(badge != null && badge.isShown() && expected.equals(current.get()));
+            });
             if (matched.get()) return;
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        throw new AssertionError("connection badge did not show " + expected);
+        throw new AssertionError("connection badge did not show " + expected + ", actual=" + current.get()
+                + ", at=" + new Throwable().getStackTrace()[1]);
+    }
+
+    private static ConnectionBadge connectionBadge(View root) {
+        if (root instanceof ConnectionBadge) return (ConnectionBadge) root;
+        if (root instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) root;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                ConnectionBadge found = connectionBadge(parent.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     private static void choosePopupRow(String label) {
@@ -1129,7 +1186,7 @@ final class PeerUiChecks {
                     "review did not start with the five most recent records");
             ViewGroup records = (ViewGroup) newest.getParent();
             require(records.indexOfChild(newest) == 0 && records.indexOfChild(fifth) == 4 &&
-                    text(root, "小队结算") != null, "recent records were out of order or settlement was missing");
+                    containsText(root, "笔待结算"), "recent records were out of order or settlement was missing");
             require(text(root, "显示更多").performClick(), "expand action missing");
         });
         instrumentation.waitForIdleSync();
@@ -1213,7 +1270,8 @@ final class PeerUiChecks {
         instrumentation.runOnMainSync(() -> {
             View root = activity.getWindow().getDecorView();
             require(description(root, "返回").performClick() && text(root, "全部旅行记录") == null &&
-                    text(root, "小队结算") != null, "exit did not return to the review preview");
+                    containsText(root, "笔待结算") && text(root, "显示更多") != null,
+                    "exit did not return to the review preview");
         });
     }
 
@@ -1313,14 +1371,23 @@ final class PeerUiChecks {
         require(tab != null && tab.performClick(), "cash balance currency tab missing: " + currency);
         TextView total = text(card, "全队总计"), local = text(card, "骑手甲（我）"), teammate = text(card, "骑手乙");
         require(total != null && local != null && teammate != null, "cash balance groups are missing");
-        View totalRow = (View) total.getParent(), localRow = (View) local.getParent(), teammateRow = (View) teammate.getParent();
+        View totalRow = (View) total.getParent();
         ViewGroup rows = (ViewGroup) totalRow.getParent();
+        View localRow = memberBlock(rows, local), teammateRow = memberBlock(rows, teammate);
         require(localRow.getParent() == rows && teammateRow.getParent() == rows &&
                         rows.indexOfChild(totalRow) < rows.indexOfChild(localRow) && rows.indexOfChild(localRow) < rows.indexOfChild(teammateRow),
                 "cash total and members did not appear in order for " + currency);
         require(text(totalRow, teamAmount + " " + currency) != null && text(localRow, localAmount + " " + currency) != null &&
                         text(teammateRow, teammateAmount + " " + currency) != null,
                 "cash balances did not track the selected currency: " + currency);
+    }
+
+    private static View memberBlock(ViewGroup rows, View name) {
+        View block = name;
+        while (block.getParent() instanceof View && block.getParent() != rows)
+            block = (View) block.getParent();
+        require(block.getParent() == rows, "member row escaped its containing section");
+        return block;
     }
 
     private static void checkCurrencyForms(Instrumentation instrumentation, Activity activity, LedgerStore store,

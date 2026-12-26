@@ -106,6 +106,12 @@ public final class SyncTestInstrumentation extends Instrumentation {
     }
 
     private void runChecks(JSONObject fixture, Bundle result) throws Exception {
+        check("rate precision and per-trip migration", () -> RateMigrationChecks.run(getTargetContext()));
+        check("trip settings: concurrent rates, policy guards and participant restore", () -> TripRateChecks.run(store(context())));
+        check("mid-trip: seat reindex, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
+        check("member policy: effective AA across revisions, exports, currencies and restores", PolicyAccountingChecks::run);
+        check("member settlement: repayments, FX, timeline, rounding and excess payment", MemberBalanceChecks::run);
+        check("form sheets: system and custom keyboard bounds", () -> SheetInsetsChecks.run(this));
         check("settlement share exports a PNG through a read-only URI", () -> SettlementShareChecks.run(getTargetContext()));
         String invite = fixture.getString("inviteA");
         JSONObject meta = fixture.getJSONObject("trip");
@@ -306,7 +312,7 @@ public final class SyncTestInstrumentation extends Instrumentation {
             check("non-organizer backup import: valid new team, original journal and attached receipts", () ->
                     BackupRoleRegressionChecks.run(getTargetContext()));
             check("travel report: typed categories, exact currency totals and original entry times", LedgerReportChecks::run);
-            check("travel statistics UI: only confirmed expenses and revisions, direct card action", () -> PeerUiChecks.runTripStatistics(this));
+            check("travel statistics UI: current expenses and revisions, pending status and direct card action", () -> PeerUiChecks.runTripStatistics(this));
             check("note history and categories: local shortcuts stay editable after reopening", () -> PeerUiChecks.runNoteHistory(this));
             check("sync details: alternate probes preserve confirmed status without hiding real failures", PeerUiChecks::checkSyncDetailWarnings);
             check("review badge: verified channels, Wi-Fi failure falls back to Bluetooth on tap, and recent contact expires", () -> PeerUiChecks.runRosterRefresh(this));

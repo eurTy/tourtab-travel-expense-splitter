@@ -113,6 +113,15 @@ public final class MainActivity extends LedgerActivity {
             }
         });
         uiPrefs = getSharedPreferences("ui", MODE_PRIVATE);
+        reviewReader.execute(() -> {
+            try {
+                if (store.migrateLocalRates(uiPrefs)) runOnUiThread(() -> {
+                    if (isDestroyed() || currentTripId == null) return;
+                    teamTransport.recordsChanged();
+                    if (reviewContent != null) refreshReview(currentTripId);
+                });
+            } catch (RuntimeException error) { SyncLog.write(this, SyncLog.Event.UI_REFRESH, error); }
+        });
         currencyHistory = new CurrencyHistory(uiPrefs, store);
         noteHistory = new NoteHistory(uiPrefs);
         forms = new LedgerForms(this, ledgerActions, currencyHistory, noteHistory, receipts, reviewReader,
@@ -263,6 +272,7 @@ public final class MainActivity extends LedgerActivity {
     }
 
     private void onSyncChanged(int count) {
+        if (count > 0 && tripReports != null) tripReports.changed(currentTripId);
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
         boolean rosterChanged = trip != null && !trip.seatNames.equals(renderedSeatNames);
         if ((awaitingEnrollment && trip != null && store.teamReady(trip)) || (screen == TRIPS && rosterChanged)) {
@@ -663,6 +673,11 @@ public final class MainActivity extends LedgerActivity {
             List<Integer> slots = new ArrayList<>();
             List<Boolean> occupiedFlags = new ArrayList<>();
             List<String> labels = new ArrayList<>();
+            if (store.hasOwnPolicy(trip)) {
+                slots.add(0);
+                occupiedFlags.add(true);
+                labels.add(trip.nameOf(trip.member(0)) + "（本人 · 调整分摊起点）");
+            }
             for (int slot = 1; slot < trip.people(); slot++) {
                 boolean occupied = occupiedSet.contains(slot);
                 String member = trip.member(slot);
@@ -684,7 +699,8 @@ public final class MainActivity extends LedgerActivity {
                         int slot = slots.get(index);
                         String member = trip.member(slot);
                         String label = trip.nameOf(member) + "（席位 " + (slot + 1) + "）";
-                        showSeatActions(trip, slot, member, label, occupiedFlags.get(index), hasOtherBound);
+                        if (slot == 0) editMemberPolicy(trip, member);
+                        else showSeatActions(trip, slot, member, label, occupiedFlags.get(index), hasOtherBound);
                     })
                     .setNegativeButton("关闭", null).show();
             style.alertActions(picker, LedgerStyle.Action.OUTLINE);
@@ -693,18 +709,21 @@ public final class MainActivity extends LedgerActivity {
         }
     }
 
+    private void editMemberPolicy(LedgerStore.Trip trip, String member) {
+        MidTripJoinSheet.show(this, store, trip, member, () -> {
+            toast("已更新 " + trip.nameOf(member) + " 的分摊起点");
+            render();
+            teamTransport.recordsChanged();
+        }, this::error);
+    }
+
     private void showSeatActions(LedgerStore.Trip trip, int slot, String member, String label,
                                  boolean occupied, boolean hasOtherBound) {
         List<String> items = new ArrayList<>();
         List<Runnable> handlers = new ArrayList<>();
         if (trip.team != null) {
             items.add("设置分摊起点（半途加入）");
-            handlers.add(() -> MidTripJoinSheet.show(this, store, trip, member, () -> {
-                toast("已更新 " + trip.nameOf(member) + " 的分摊起点");
-                render();
-                startSelectedSync();
-                teamTransport.recordsChanged();
-            }, this::error));
+            handlers.add(() -> editMemberPolicy(trip, member));
         }
         if (occupied) {
             items.add("释放该席位（换机接管）");
@@ -731,13 +750,25 @@ public final class MainActivity extends LedgerActivity {
         boolean toSolo = trip.people() - 1 == 1;
         String detail = toSolo
                 ? "删除后本旅行将变为单人账本：此前记录的共同支出会自动归为本人承担（总支出与现金余额不变，小队结算自动归零），并可直接查看统计报告，无需同步。"
-                : "删除后小队总人数将从 " + trip.people() + " 人调整为 " + (trip.people() - 1) + " 人，平摊支出会自动按新人数重算。";
+                : "小队将从 " + trip.people() + " 人缩至 " + (trip.people() - 1) + " 人，共同支出按剩余成员的分摊规则重算。";
+        detail += "\n\n原邀请将失效，已释放的旧设备可能无法重新加入。换机请保留席位。";
+        Bundle draft = quickDrafts.form(trip.id);
+        if (draft != null && (draft.containsKey("shares") || draft.containsKey("payments")))
+            detail += "\n草稿中的多人付款和自定义分摊需重新设置。";
         AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除空席位 " + label + "？")
                 .setMessage(detail)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认删除", (d, w) -> {
                     try {
+                        if (quickDrafts.isSubmitting(trip.id)) {
+                            toast("账目正在保存，请稍后再试");
+                            return;
+                        }
                         store.removeEmptySeat(trip, seatIndex);
+                        quickDrafts.removeSeat(trip, seatIndex);
+                        String key = "payer:" + trip.id;
+                        if (uiPrefs.contains(key)) uiPrefs.edit().putString(key, QuickEntryDrafts.remapPayer(
+                                trip, seatIndex, uiPrefs.getString(key, trip.localPerson))).apply();
                         toast(toSolo ? "已删除空席位，已转为单人账本" : "已删除空席位并更新小队人数");
                         render();
                         startSelectedSync();
@@ -1104,7 +1135,7 @@ public final class MainActivity extends LedgerActivity {
         int offset = first == null ? 0 : first.getTop();
         long latest = Math.max(confirmed, teamTransport.syncState().confirmedThrough);
         reviewPanel = new ReviewPanel(this, trip.name, trip.id, review, recordFilter, latest, true,
-                LedgerCurrencyRates.baseCurrency(uiPrefs), new ReviewPanel.Actions() {
+                review.rates.base, new ReviewPanel.Actions() {
             @Override public void filter(String key) { recordFilter = key; }
             @Override public void openAll() { openRecords(trip, review); }
             @Override public void reconnect() {

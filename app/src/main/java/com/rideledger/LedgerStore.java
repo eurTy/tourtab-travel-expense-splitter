@@ -105,6 +105,7 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     static final class Summary {
+        TripRates rates = TripRates.EMPTY;
         boolean incomplete;
         final Map<String, Long> cashA = new HashMap<>();
         final Map<String, Long> cashB = new HashMap<>();
@@ -792,14 +793,6 @@ final class LedgerStore extends SQLiteOpenHelper {
         if (!trip.team.issuer.equals(self)) throw new IllegalArgumentException("仅建队设备可删除空席位");
         if (trip.people() <= 1 || seatIndex <= 0 || seatIndex >= trip.people())
             throw new IllegalArgumentException("无法删除该席位");
-        JSONArray seats = teamSeats(trip.id);
-        for (int i = 0; i < seats.length(); i++) {
-            if (seats.getJSONObject(i).optInt("seat", -1) == seatIndex)
-                throw new IllegalArgumentException("该席位已绑定设备，请先释放席位");
-        }
-        if (seats.length() > 1) {
-            throw new IllegalArgumentException("已有其他队友设备绑定，为避免同步中断暂不支持缩减总人数；如队友换机请释放其席位");
-        }
         Team.Identity identity = Team.Identity.load(context);
         Team newTeam;
         if (trip.team.openSeats) {
@@ -819,36 +812,54 @@ final class LedgerStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            List<StoredEvent> rawRows = readEvents(trip.id, false);
-            List<Event> decoded = decodeEvents(trip.id, rawRows);
-            Set<String> visibleIds = new HashSet<>();
-            for (Event v : LedgerRevisions.visibleRecords(decoded)) visibleIds.add(v.id);
-
-            for (Event event : decoded) {
-                if ("delete".equals(event.kind)) continue;
-                boolean isEdit = "edit".equals(event.kind);
-                String targetId = isEdit ? event.data.optString("target") : event.id;
-                if (!visibleIds.contains(targetId)) continue;
-                String logicalKind = isEdit ? event.data.optString("kind") : event.kind;
-                JSONObject logicalData = isEdit ? event.data.getJSONObject("record") : event.data;
-                JSONObject rewritten = rewriteEventForShrunkTeam(logicalKind, logicalData, newTeam, localMember);
-                if (rewritten != null) {
-                    JSONObject finalData;
-                    if (isEdit) {
-                        finalData = new JSONObject(event.data.toString());
-                        finalData.put("record", rewritten);
-                    } else {
-                        finalData = rewritten;
-                    }
-                    Event check = new Event(event.id, event.tripId, event.kind, event.at, finalData, event.localRow);
-                    if (!LedgerRules.validEvent(updatedTrip, check)) {
-                        throw new IllegalArgumentException("存在无法自动调整的历史流水，请先修改或删除相关记录");
-                    }
-                    ContentValues cv = new ContentValues();
-                    cv.put("data", finalData.toString());
-                    db.update("events", cv, "id=?", new String[]{event.id});
-                }
+            Trip current = getTrip(trip.id);
+            if (current == null || current.team == null || !current.secret.equals(trip.secret) ||
+                    !current.team.fingerprint.equals(trip.team.fingerprint) || !teamReady(current))
+                throw new IllegalArgumentException("旅行已变更，请重新选择席位");
+            JSONArray seats = teamSeats(trip.id);
+            for (int i = 0; i < seats.length(); i++) {
+                if (seats.getJSONObject(i).optInt("seat", -1) == seatIndex)
+                    throw new IllegalArgumentException("该席位已绑定设备，请先释放席位");
             }
+            if (seats.length() > 1) {
+                throw new IllegalArgumentException("已有其他队友设备绑定，为避免同步中断暂不支持缩减总人数；如队友换机请释放其席位");
+            }
+
+            // Seat keys are positional. Removing m2 from [m1,m2,m3] renames m3 to m2.
+            String removed = trip.member(seatIndex);
+            Map<String, String> members = new LinkedHashMap<>();
+            List<String> originalOrder = new ArrayList<>();
+            for (int i = 0; i < trip.people(); i++) {
+                originalOrder.add(trip.member(i));
+                if (i != seatIndex) members.put(trip.member(i), newTeam.member(members.size()));
+            }
+            // Sync and backup replay the entire journal, including tombstoned and superseded versions.
+            for (Event event : decodeEvents(trip.id, readEvents(trip.id, false))) {
+                if ("member_policy".equals(event.kind)) {
+                    String target = event.data.getString("target");
+                    if (removed.equals(target)) {
+                        db.delete("events", "id=?", new String[]{event.id});
+                        continue;
+                    }
+                    String mapped = members.get(target);
+                    if (mapped == null) throw new IllegalArgumentException("半途加入席位无效");
+                    event.data.put("target", mapped);
+                    if (event.data.has("memberName")) event.data.put("memberName", updatedTrip.nameOf(mapped));
+                } else if ("edit".equals(event.kind)) {
+                    rewriteEventForShrunkTeam(event.data.getString("kind"), event.data.getJSONObject("record"),
+                            removed, members, originalOrder);
+                } else {
+                    rewriteEventForShrunkTeam(event.kind, event.data, removed, members, originalOrder);
+                }
+                if (!LedgerRules.validEvent(updatedTrip, event))
+                    throw new IllegalArgumentException("存在无法安全调整的历史流水，已保留原席位");
+                ContentValues cv = new ContentValues();
+                cv.put("data", event.data.toString());
+                cv.putNull("source_epoch");
+                cv.putNull("source_seq");
+                db.update("events", cv, "id=?", new String[]{event.id});
+            }
+            requireParticipants(updatedTrip, storedPolicies(trip.id));
             ContentValues tripValues = new ContentValues();
             tripValues.put("team", newTeam.json().toString());
             tripValues.put("local_person", localMember);
@@ -856,6 +867,8 @@ final class LedgerStore extends SQLiteOpenHelper {
             db.delete("team_seats", "trip_id=?", new String[]{trip.id});
             saveSeat(db, updatedTrip, newGrant);
             db.delete("journal_cursors", "trip_id=?", new String[]{trip.id});
+            db.delete("journal_epochs", "trip_id=?", new String[]{trip.id});
+            db.delete("receipt_acks", "trip_id=?", new String[]{trip.id});
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -863,80 +876,58 @@ final class LedgerStore extends SQLiteOpenHelper {
         return updatedTrip;
     }
 
-    private static JSONObject rewriteEventForShrunkTeam(String kind, JSONObject data, Team newTeam, String localMember)
+    private static void rewriteEventForShrunkTeam(String kind, JSONObject data, String removed,
+                                                  Map<String, String> members, List<String> originalOrder)
             throws JSONException {
+        String blocked = "该空席位关联历史流水（含已删除或已修改的记录），无法安全删除";
         switch (kind) {
             case "opening": case "topup": case "exchange":
-                if (newTeam.index(data.getString("person")) < 0)
-                    throw new IllegalArgumentException("该席位已有独立入账或换汇记录，请先删除或修改相关流水");
-                return null;
+                if (removed.equals(data.getString("person"))) throw new IllegalArgumentException(blocked);
+                break;
             case "transfer":
-                if (newTeam.index(data.getString("from")) < 0 || newTeam.index(data.getString("to")) < 0)
-                    throw new IllegalArgumentException("该席位已有还款记录，请先删除或修改相关流水");
-                return null;
-            case "expense": {
+                if (removed.equals(data.getString("from")) || removed.equals(data.getString("to")))
+                    throw new IllegalArgumentException(blocked);
+                break;
+            case "expense":
                 ExpensePayments payments = ExpensePayments.read(data);
-                for (String payer : payments.entries().keySet()) {
-                    if (newTeam.index(payer) < 0)
-                        throw new IllegalArgumentException("该席位已有实付记录，请先删除或修改相关流水");
-                }
+                if (payments.entries().containsKey(removed)) throw new IllegalArgumentException(blocked);
                 JSONObject shares = data.getJSONObject("shares");
-                boolean hasOutOfBounds = sharesContainUnknownMember(shares, payments.isMultiCurrency(), newTeam);
-                if (!hasOutOfBounds && newTeam.size() > 1) return null;
-
-                JSONObject copy = new JSONObject(data.toString());
-                if (newTeam.size() == 1) {
-                    copy.put("mode", "personal");
-                    JSONObject newShares = new JSONObject();
-                    if (payments.isMultiCurrency()) {
-                        for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
-                            newShares.put(e.getKey(), new JSONObject().put(localMember, e.getValue()));
-                        }
-                    } else {
-                        newShares.put(localMember, data.getLong("amount"));
-                    }
-                    copy.put("shares", newShares);
-                    return copy;
-                }
                 String mode = data.optString("mode");
-                if ("custom".equals(mode)) {
-                    throw new IllegalArgumentException("存在涉及该席位的自定义分摊记录，请先修改相关流水");
+                boolean shared = "shared".equals(mode) || mode.isEmpty();
+                List<String> order = new ArrayList<>();
+                if (shared || data.has("splitOrder")) {
+                    for (String member : LedgerTotals.splitOrder(data.optJSONArray("splitOrder"), originalOrder))
+                        if (!removed.equals(member)) order.add(member);
+                    if (data.has("splitOrder")) data.put("splitOrder", new JSONArray(order));
                 }
-                if ("shared".equals(mode) || mode.isEmpty()) {
+                if (shared) {
                     if (payments.isMultiCurrency()) {
-                        JSONObject newShares = new JSONObject();
-                        for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
-                            newShares.put(e.getKey(), newTeam.shares(e.getValue(), localMember, false));
-                        }
-                        copy.put("shares", newShares);
+                        for (Map.Entry<String, Long> total : payments.totalsByCurrency().entrySet())
+                            shares.put(total.getKey(), LedgerTotals.evenShares(total.getValue(), order));
                     } else {
-                        copy.put("shares", newTeam.shares(data.getLong("amount"), localMember, false));
+                        data.put("shares", LedgerTotals.evenShares(data.getLong("amount"), order));
                     }
-                    return copy;
+                } else if (payments.isMultiCurrency()) {
+                    for (String currency : payments.totalsByCurrency().keySet())
+                        removeZeroShare(shares.getJSONObject(currency), removed, blocked);
+                } else {
+                    removeZeroShare(shares, removed, blocked);
                 }
-                return null;
-            }
+                if (members.size() == 1) {
+                    data.put("mode", "personal");
+                    data.remove("splitOrder");
+                }
+                break;
             default:
-                return null;
+                return;
         }
+        remapBackupMembers(data, members);
     }
 
-    private static boolean sharesContainUnknownMember(JSONObject shares, boolean multiCurrency, Team team)
-            throws JSONException {
-        java.util.Iterator<String> keys = shares.keys();
-        while (keys.hasNext()) {
-            String key = keys.next();
-            if (multiCurrency) {
-                JSONObject inner = shares.getJSONObject(key);
-                java.util.Iterator<String> mKeys = inner.keys();
-                while (mKeys.hasNext()) {
-                    if (team.index(mKeys.next()) < 0) return true;
-                }
-            } else if (team.index(key) < 0) {
-                return true;
-            }
-        }
-        return false;
+    private static void removeZeroShare(JSONObject shares, String removed, String blocked) throws JSONException {
+        if (!shares.has(removed)) return;
+        if (LedgerRules.exactLong(shares, removed) != 0) throw new IllegalArgumentException(blocked);
+        shares.remove(removed);
     }
 
     static final class HistoricalPeer {
@@ -1076,9 +1067,17 @@ final class LedgerStore extends SQLiteOpenHelper {
 
         Map<String, String> eventIdMap = new HashMap<>();
         for (Event old : backup.events) {
-            String mapped = UUID.nameUUIDFromBytes((newTripId + ":" + old.id).getBytes(StandardCharsets.UTF_8)).toString();
-            eventIdMap.put(old.id, mapped);
+            eventIdMap.put(old.id, UUID.nameUUIDFromBytes((newTripId + ":" + old.id)
+                    .getBytes(StandardCharsets.UTF_8)).toString());
         }
+
+        // Equal-time policies and concurrent edits use event id as the last tie-breaker.
+        // Re-key in lexical order so a restored replica picks the same winners.
+        List<String> originalIds = new ArrayList<>(eventIdMap.keySet());
+        List<String> newIds = new ArrayList<>(eventIdMap.values());
+        Collections.sort(originalIds);
+        Collections.sort(newIds);
+        for (int i = 0; i < originalIds.size(); i++) eventIdMap.put(originalIds.get(i), newIds.get(i));
 
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -1088,6 +1087,15 @@ final class LedgerStore extends SQLiteOpenHelper {
             for (Event old : backup.events) {
                 String newId = eventIdMap.get(old.id);
                 JSONObject data = new JSONObject(old.data.toString());
+                if ("member_policy".equals(old.kind)) {
+                    String target = data.getString("target");
+                    data.put("target", memberMap.getOrDefault(target, target));
+                    if (data.has("firstId")) {
+                        String first = data.getString("firstId");
+                        data.put("firstId", eventIdMap.getOrDefault(first, first));
+                    }
+                    if (data.has("excluded")) data.put("excluded", remapBackupIds(data.getJSONArray("excluded"), eventIdMap));
+                }
                 remapBackupMembers("edit".equals(old.kind) ? data.getJSONObject("record") : data, memberMap);
                 if (("edit".equals(old.kind) || "delete".equals(old.kind)) && data.has("target")) {
                     String target = data.optString("target");
@@ -1123,6 +1131,20 @@ final class LedgerStore extends SQLiteOpenHelper {
             if (data.has(field)) {
                 String member = data.getString(field);
                 data.put(field, memberMap.getOrDefault(member, member));
+            }
+        }
+        if ("shared".equals(data.optString("mode")) || data.has("splitOrder")) {
+            JSONArray order = data.optJSONArray("splitOrder");
+            if (order != null) {
+                data.put("splitOrder", remapBackupIds(order, memberMap));
+            } else {
+                JSONArray original = new JSONArray();
+                for (int i = 1; i <= memberMap.size(); i++) {
+                    String key = "m" + i;
+                    if (memberMap.containsKey(key)) original.put(memberMap.get(key));
+                }
+                if (original.length() == memberMap.size() && !original.optString(0).equals("m1"))
+                    data.put("splitOrder", original);
             }
         }
         JSONObject payments = data.optJSONObject("payments");
@@ -1179,6 +1201,114 @@ final class LedgerStore extends SQLiteOpenHelper {
             return new Trip(id, c.getString(1), c.getString(2), c.getString(3), secret, c.getString(5),
                     team, c.getString(7), names);
         } catch (JSONException e) { throw new IllegalStateException("本机小队资料损坏", e); }
+    }
+
+    private TripRates storedRates(String tripId) {
+        List<Event> history = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id,at,data FROM events WHERE trip_id=? AND kind=?",
+                new String[]{tripId, TripRates.KIND})) {
+            while (c.moveToNext()) history.add(new Event(c.getString(0), tripId, TripRates.KIND,
+                    c.getLong(1), new JSONObject(c.getString(2))));
+        } catch (JSONException failure) { throw new IllegalStateException("无法读取旅行汇率", failure); }
+        return TripRates.current(history);
+    }
+
+    synchronized TripRates saveRates(String tripId, TripRates expected, String base, Map<String, String> quotes) {
+        TripRates before = storedRates(tripId);
+        try {
+            JSONObject payload = TripRates.payload(base, quotes, Math.max(1L, before.revision + 1));
+            TripRates next = TripRates.decode("", payload);
+            // Applying even an unchanged legacy quote promotes it above all other automatic migrations.
+            if (before.revision >= 1 && next.base.equals(before.base) && next.quotes.equals(before.quotes))
+                return before;
+            if (!expected.id.equals(before.id))
+                throw new IllegalStateException("同伴已调整汇率，请重新打开报告核对");
+            Event event = add(tripId, TripRates.KIND, payload);
+            return TripRates.decode(event.id, payload);
+        } catch (JSONException error) { throw new IllegalStateException("无法保存旅行汇率", error); }
+    }
+
+    // Pre-journal custom quotes have lower priority than every explicitly applied team rate.
+    synchronized boolean migrateLocalRates(android.content.SharedPreferences prefs) {
+        // The old base was global, but each trip kept its own quotes. A later save in a different
+        // trip must not hide the only set saved for this one. Never mix quotes across bases.
+        String preferred = LedgerCurrencyRates.baseCurrency(prefs);
+        Map<String, Set<String>> legacy = new HashMap<>();
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith("rates:") || !(entry.getValue() instanceof String)) continue;
+            int separator = key.lastIndexOf(':');
+            if (separator <= "rates:".length()) continue;
+            String code = key.substring(separator + 1);
+            if (code.isEmpty() || !code.equals(CurrencyHistory.valid(code))) continue;
+            String tripId = key.substring("rates:".length(), separator);
+            legacy.computeIfAbsent(tripId, ignored -> new HashSet<>()).add(code);
+        }
+        boolean changed = false;
+        for (Map.Entry<String, Set<String>> entry : legacy.entrySet()) {
+            Set<String> bases = entry.getValue();
+            // No timestamps were recorded. Preserve ambiguous old preferences rather than guessing.
+            if (!bases.contains(preferred) && bases.size() != 1) continue;
+            String base = bases.contains(preferred) ? preferred : bases.iterator().next();
+            Trip trip = getTrip(entry.getKey());
+            if (trip == null || !teamReady(trip) || storedRates(trip.id) != TripRates.EMPTY) continue;
+            String key = LedgerCurrencyRates.ratesKey(trip.id, base);
+            Map<String, String> quotes = LedgerCurrencyRates.savedQuotes(prefs, trip.id, base);
+            add(trip.id, TripRates.KIND, TripRates.payload(base, quotes, 0L));
+            changed = true;
+            prefs.edit().remove(key).apply();
+        }
+        return changed;
+    }
+
+    private Map<String, LedgerTotals.MemberPolicy> storedPolicies(String tripId) throws JSONException {
+        List<Event> history = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT id,at,data FROM events WHERE trip_id=? AND kind='member_policy'", new String[]{tripId})) {
+            while (c.moveToNext()) history.add(new Event(c.getString(0), tripId, "member_policy",
+                    c.getLong(1), new JSONObject(c.getString(2))));
+        }
+        return LedgerTotals.extractPolicies(history);
+    }
+
+    synchronized boolean hasOwnPolicy(Trip trip) throws JSONException {
+        return storedPolicies(trip.id).containsKey(trip.member(0));
+    }
+
+    synchronized void saveMemberPolicy(Trip trip, LedgerTotals.MemberPolicy expected, JSONObject payload)
+            throws JSONException {
+        Trip current = getTrip(trip.id);
+        if (current == null || current.team == null || !current.team.fingerprint.equals(trip.team.fingerprint)
+                || !teamReady(current)) throw new IllegalStateException("小队已更新，请重新选择成员");
+        String target = payload.getString("target");
+        Map<String, LedgerTotals.MemberPolicy> policies = storedPolicies(trip.id);
+        LedgerTotals.MemberPolicy old = policies.get(target);
+        if (old == null ? expected != null : expected == null || !old.eventId.equals(expected.eventId))
+            throw new IllegalStateException("分摊规则已更新，请重新打开后核对");
+        long at = System.currentTimeMillis();
+        if (old != null) at = Math.max(at, Math.addExact(old.at, 1L));
+        Event event = new Event(UUID.randomUUID().toString(), trip.id, "member_policy", at, payload);
+        policies.putAll(LedgerTotals.extractPolicies(java.util.Collections.singletonList(event)));
+        requireParticipants(current, policies);
+        if (!writeEvent(getWritableDatabase(), current, event, WriteMode.LOCAL, null, 0))
+            throw new IllegalStateException("未能保存分摊规则，请重试");
+    }
+
+    private void requireParticipants(Trip current, Map<String, LedgerTotals.MemberPolicy> policies) {
+        // A restored participant can be the new organizer and still have an earlier exclusion.
+        if (policies.size() == current.people()) {
+            int empty = 0;
+            for (Event expense : LedgerRevisions.visibleRecords(events(current.id))) {
+                if (!"expense".equals(expense.kind) || !"shared".equals(expense.data.optString("mode"))) continue;
+                boolean included = false;
+                for (LedgerTotals.MemberPolicy rule : policies.values()) {
+                    if (rule.participates(expense)) { included = true; break; }
+                }
+                if (!included) empty++;
+            }
+            if (empty > 0) throw new IllegalArgumentException("有 " + empty + " 笔共同支出无人承担，请保留一名参与者");
+        }
     }
 
     synchronized Event add(String tripId, String kind, JSONObject data) {

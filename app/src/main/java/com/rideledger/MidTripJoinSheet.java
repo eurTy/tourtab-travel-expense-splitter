@@ -10,8 +10,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.ViewGroup;
-import android.view.Window;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -22,6 +20,7 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.math.BigInteger;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,14 +60,17 @@ final class MidTripJoinSheet {
         List<LedgerStore.Event> displayExpenses = new ArrayList<>(sharedExpenses);
         Collections.reverse(displayExpenses);
 
-        Dialog dialog = new Dialog(activity, R.style.LedgerTheme);
-        Window window = dialog.getWindow();
-        if (window != null) window.setGravity(Gravity.BOTTOM);
-
+        Dialog dialog = new Dialog(activity, R.style.LedgerSheetHost);
+        LinearLayout panel = new LinearLayout(activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        // Keep the timeline and the drag-selection rail in separate scroll regions.
+        ScrollView settings = new ScrollView(activity);
         LinearLayout sheet = new LinearLayout(activity);
         sheet.setOrientation(LinearLayout.VERTICAL);
+        settings.addView(sheet, new ScrollView.LayoutParams(-1, -2));
+        panel.addView(settings, new LinearLayout.LayoutParams(-1, -2, 1));
         int pad = style.dp(LedgerStyle.PAGE_INSET);
-        sheet.setPadding(pad, style.dp(12), pad, style.dp(18));
+        panel.setPadding(pad, style.dp(12), pad, style.dp(18));
 
         View handle = new View(activity);
         handle.setBackground(style.rounded(style.divider, Color.TRANSPARENT, 3));
@@ -87,8 +89,11 @@ final class MidTripJoinSheet {
         sheet.addView(subtitle);
 
         final int totalCount = sharedExpenses.size();
-        final int[] modeIndex = {1};
-        final long[] effectiveAt = {System.currentTimeMillis()};
+        // Unconfigured members already share the full history. Preview that exact state.
+        final int[] modeIndex = {2};
+        final long[] effectiveAt = {0L};
+        final String[] firstId = {currentPolicy == null ? "" : currentPolicy.firstId};
+        final boolean[] useSaveTime = {false};
         final Set<String> excludedIds = new HashSet<>();
         if (currentPolicy != null) {
             for (int i = 0; i < MODES.length; i++) {
@@ -99,19 +104,37 @@ final class MidTripJoinSheet {
         }
 
         // Reversed timeline progress: 0 = "现在" (left, 0 historical), totalCount = earliest expense (right, all historical).
-        final int[] initialProgress = {0};
-        if (currentPolicy != null && totalCount > 0) {
-            if ("all_history".equals(currentPolicy.mode)) {
-                initialProgress[0] = totalCount;
-            } else if ("after_join".equals(currentPolicy.mode)) {
-                initialProgress[0] = 0;
-            } else {
-                int countIncluded = 0;
-                for (LedgerStore.Event e : sharedExpenses) {
-                    if (e.at >= effectiveAt[0]) countIncluded++;
+        java.util.function.Predicate<LedgerStore.Event> within = e ->
+                LedgerTotals.MemberPolicy.inRange(e, MODES[modeIndex[0]], effectiveAt[0], firstId[0]);
+        int initialProgress = 0;
+        for (LedgerStore.Event expense : sharedExpenses) if (within.test(expense)) initialProgress++;
+        // The target's included share depends only on the other seats. Calculate it once
+        // with the same per-currency remainder rules as the ledger, even for 1 JPY.
+        Map<String, LedgerTotals.MemberPolicy> others = new java.util.HashMap<>(existingPolicies);
+        others.remove(targetMember);
+        List<Map<String, Long>> contributions = new ArrayList<>();
+        List<String> amounts = new ArrayList<>();
+        try {
+            for (LedgerStore.Event expense : sharedExpenses) {
+                ExpensePayments payments = ExpensePayments.read(expense.data);
+                boolean mixed = payments.isMultiCurrency();
+                Map<String, Long> totals = mixed ? payments.totalsByCurrency()
+                        : Collections.singletonMap(expense.data.getString("currency"), expense.data.getLong("amount"));
+                JSONObject shares = LedgerTotals.projectSharesObject(expense,
+                        expense.data.getJSONObject("shares"), mixed, others);
+                Map<String, Long> portion = new TreeMap<>();
+                List<String> label = new ArrayList<>();
+                for (Map.Entry<String, Long> entry : totals.entrySet()) {
+                    String code = entry.getKey();
+                    portion.put(code, (mixed ? shares.getJSONObject(code) : shares).getLong(targetMember));
+                    label.add(Money.format(entry.getValue(), code));
                 }
-                initialProgress[0] = countIncluded;
+                contributions.add(portion);
+                amounts.add(android.text.TextUtils.join(" + ", label));
             }
+        } catch (Exception failure) {
+            if (onError != null) onError.accept(failure);
+            return;
         }
 
         SelectionTrack track = style.segments();
@@ -144,14 +167,19 @@ final class MidTripJoinSheet {
         expandBtn.setTextSize(LedgerStyle.CAPTION);
         expandRow.addView(expandBtn, new LinearLayout.LayoutParams(-2, -2));
 
-        ScrollView listScroll = new ScrollView(activity);
+        ScrollView listScroll = new ScrollView(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int limit = Math.min(style.dp(200), MeasureSpec.getSize(heightSpec) * 2 / 5);
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
+            }
+        };
         listScroll.setVerticalScrollBarEnabled(false);
         listScroll.setVerticalFadingEdgeEnabled(true);
         listScroll.setFadingEdgeLength(style.dp(22));
         listScroll.setVisibility(View.GONE);
 
         seekBar.setMax(Math.max(1, totalCount));
-        seekBar.setProgress(initialProgress[0]);
+        seekBar.setProgress(initialProgress);
         final boolean[] listExpanded = {false};
         final boolean[] builtRows = {false};
         final List<CheckBox> rowBoxes = new ArrayList<>();
@@ -161,6 +189,12 @@ final class MidTripJoinSheet {
             if (totalCount == 0 || p <= 0) return System.currentTimeMillis();
             if (p >= totalCount) return sharedExpenses.get(0).at;
             return sharedExpenses.get(totalCount - p).at;
+        };
+
+        java.util.function.IntConsumer boundary = p -> {
+            useSaveTime[0] = p <= 0 || totalCount == 0;
+            effectiveAt[0] = progressToTime.applyAsLong(p);
+            firstId[0] = useSaveTime[0] ? "" : sharedExpenses.get(totalCount - p).id;
         };
 
         Runnable syncTabs = () -> {
@@ -182,10 +216,18 @@ final class MidTripJoinSheet {
             tab.setPadding(style.dp(8), style.dp(6), style.dp(8), style.dp(6));
             tab.setOnClickListener(v -> {
                 LedgerStyle.hapticTick(v);
+                if (index == 1 && modeIndex[0] != index) {
+                    boundary.accept(seekBar.getProgress());
+                } else if (index != 1) {
+                    // An explicit preset resets individual exceptions. Merely reopening
+                    // a saved rule preserves both the original cutoff and its exceptions.
+                    excludedIds.clear();
+                    firstId[0] = "";
+                    useSaveTime[0] = index == 0;
+                    effectiveAt[0] = index == 0 ? System.currentTimeMillis() : 0L;
+                    seekBar.setProgress(index == 0 ? 0 : totalCount);
+                }
                 modeIndex[0] = index;
-                if (index == 0) effectiveAt[0] = System.currentTimeMillis();
-                else if (index == 2) effectiveAt[0] = 0L;
-                else effectiveAt[0] = progressToTime.applyAsLong(seekBar.getProgress());
                 syncTabs.run();
                 updatePreviewAndRows[0].run();
             });
@@ -226,7 +268,7 @@ final class MidTripJoinSheet {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 LedgerStyle.hapticTick(bar);
-                effectiveAt[0] = progressToTime.applyAsLong(progress);
+                boundary.accept(progress);
                 updatePreviewAndRows[0].run();
             }
             @Override public void onStartTrackingTouch(SeekBar bar) {}
@@ -242,13 +284,12 @@ final class MidTripJoinSheet {
         // Apple-Photos-style drag-select container for vertical range sweeping.
         DragSelectContainer checkContainer = new DragSelectContainer(
                 activity, listScroll, style, displayExpenses, rowBoxes, excludedIds,
-                () -> MODES[modeIndex[0]],
-                () -> effectiveAt[0],
+                within,
                 () -> updatePreviewAndRows[0].run());
         listScroll.addView(checkContainer, new ScrollView.LayoutParams(-1, -2));
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, style.dp(200));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, -2);
         scrollLp.bottomMargin = style.dp(8);
-        sheet.addView(listScroll, scrollLp);
+        panel.addView(listScroll, scrollLp);
 
         Runnable ensureRowsBuilt = () -> {
             if (builtRows[0]) return;
@@ -264,7 +305,7 @@ final class MidTripJoinSheet {
                 CheckBox box = new CheckBox(activity);
                 String note = ExpenseCategory.visibleNote(expense.data.optString("note", ""));
                 String label = SHORT_TIME.format(new Date(expense.at))
-                        + "  " + Money.format(expense.data.optLong("amount"), expense.data.optString("currency"))
+                        + "  " + amounts.get(totalCount - 1 - i)
                         + (note.isEmpty() ? "" : " · " + note);
                 box.setText(label);
                 box.setTextSize(LedgerStyle.CAPTION);
@@ -291,31 +332,22 @@ final class MidTripJoinSheet {
                         : "倒退至：" + SHORT_TIME.format(new Date(progressToTime.applyAsLong(p)));
                 timeMarker.setText(label);
             }
-            LedgerTotals.MemberPolicy draft = new LedgerTotals.MemberPolicy("draft", targetMember, mode,
-                    "all_history".equals(mode) ? 0L : effectiveAt[0], System.currentTimeMillis(), excludedIds, targetName);
             int includedCount = 0;
-            Map<String, Long> estimateByCur = new TreeMap<>();
-            for (LedgerStore.Event expense : sharedExpenses) {
-                if (!draft.participates(expense)) continue;
+            Map<String, BigInteger> estimateByCur = new TreeMap<>();
+            for (int i = 0; i < sharedExpenses.size(); i++) {
+                LedgerStore.Event expense = sharedExpenses.get(i);
+                if (!within.test(expense) || excludedIds.contains(expense.id)) continue;
                 includedCount++;
-                try {
-                    ExpensePayments payments = ExpensePayments.read(expense.data);
-                    Map<String, Long> byCur = payments.isMultiCurrency()
-                            ? payments.totalsByCurrency()
-                            : Collections.singletonMap(expense.data.getString("currency"), expense.data.getLong("amount"));
-                    for (Map.Entry<String, Long> entry : byCur.entrySet()) {
-                        int activePeople = Math.max(1, trip.people());
-                        estimateByCur.merge(entry.getKey(), entry.getValue() / activePeople, Long::sum);
-                    }
-                } catch (Exception ignored) {}
+                contributions.get(i).forEach((code, amount) ->
+                        estimateByCur.merge(code, BigInteger.valueOf(amount), BigInteger::add));
             }
             StringBuilder est = new StringBuilder();
             if (estimateByCur.isEmpty()) {
                 est.append("预计承担 0");
             } else {
-                est.append("预计承担 ≈ ");
+                est.append("预计承担 ");
                 int i = 0;
-                for (Map.Entry<String, Long> entry : estimateByCur.entrySet()) {
+                for (Map.Entry<String, BigInteger> entry : estimateByCur.entrySet()) {
                     if (i++ > 0) est.append(" · ");
                     est.append(Money.format(entry.getValue(), entry.getKey()));
                 }
@@ -327,7 +359,7 @@ final class MidTripJoinSheet {
                 for (int i = 0; i < displayExpenses.size() && i < rowBoxes.size(); i++) {
                     LedgerStore.Event expense = displayExpenses.get(i);
                     CheckBox box = rowBoxes.get(i);
-                    boolean inRange = "all_history".equals(mode) || expense.at >= effectiveAt[0];
+                    boolean inRange = within.test(expense);
                     box.setEnabled(inRange);
                     box.setTextColor(inRange ? style.ink : style.muted);
                     box.setChecked(inRange && !excludedIds.contains(expense.id));
@@ -352,16 +384,17 @@ final class MidTripJoinSheet {
         Button save = style.button("保存规则", LedgerStyle.Action.PRIMARY, () -> {
             try {
                 String mode = MODES[modeIndex[0]];
-                long eff = "all_history".equals(mode) ? 0L : effectiveAt[0];
+                long eff = useSaveTime[0] ? System.currentTimeMillis() : effectiveAt[0];
                 JSONArray excludedArr = new JSONArray();
-                for (String id : excludedIds) excludedArr.put(id);
+                for (String id : new java.util.TreeSet<>(excludedIds)) excludedArr.put(id);
                 JSONObject payload = new JSONObject()
                         .put("target", targetMember)
                         .put("memberName", targetName)
                         .put("mode", mode)
                         .put("effectiveAt", eff)
                         .put("excluded", excludedArr);
-                store.add(trip.id, "member_policy", payload);
+                if (!firstId[0].isEmpty()) payload.put("firstId", firstId[0]);
+                store.saveMemberPolicy(trip, currentPolicy, payload);
                 LedgerStyle.hapticConfirm(sheet);
                 dialog.dismiss();
                 if (onSaved != null) onSaved.run();
@@ -373,17 +406,11 @@ final class MidTripJoinSheet {
         LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, -2, 1.6f);
         saveLp.setMarginStart(style.dp(10));
         actions.addView(save, saveLp);
-        sheet.addView(actions, actLp);
+        panel.addView(actions, actLp);
 
         syncTabs.run();
         updatePreviewAndRows[0].run();
-        dialog.setContentView(sheet, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        dialog.show();
-        if (window != null) {
-            style.sheet(window);
-            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        SheetViewport.show(dialog, style, panel, cancel);
     }
 
     /** Vertical drag-to-range-select container modeled after Apple Photos selection sweeping. */
@@ -393,8 +420,7 @@ final class MidTripJoinSheet {
         private final List<LedgerStore.Event> expenses;
         private final List<CheckBox> boxes;
         private final Set<String> excluded;
-        private final java.util.function.Supplier<String> modeSupplier;
-        private final java.util.function.LongSupplier effectiveSupplier;
+        private final java.util.function.Predicate<LedgerStore.Event> within;
         private final Runnable onChanged;
         private final int touchSlop;
         private final Handler autoScrollHandler = new Handler(Looper.getMainLooper());
@@ -419,8 +445,8 @@ final class MidTripJoinSheet {
 
         DragSelectContainer(Activity activity, ScrollView scroller, LedgerStyle style,
                             List<LedgerStore.Event> expenses, List<CheckBox> boxes,
-                            Set<String> excluded, java.util.function.Supplier<String> modeSupplier,
-                            java.util.function.LongSupplier effectiveSupplier, Runnable onChanged) {
+                            Set<String> excluded, java.util.function.Predicate<LedgerStore.Event> within,
+                            Runnable onChanged) {
             super(activity);
             setOrientation(VERTICAL);
             this.scroller = scroller;
@@ -428,15 +454,14 @@ final class MidTripJoinSheet {
             this.expenses = expenses;
             this.boxes = boxes;
             this.excluded = excluded;
-            this.modeSupplier = modeSupplier;
-            this.effectiveSupplier = effectiveSupplier;
+            this.within = within;
             this.onChanged = onChanged;
             this.touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
         }
 
         private boolean isInRange(int index) {
             if (index < 0 || index >= expenses.size()) return false;
-            return "all_history".equals(modeSupplier.get()) || expenses.get(index).at >= effectiveSupplier.getAsLong();
+            return within.test(expenses.get(index));
         }
 
         private int rowIndexAt(float localY) {
@@ -530,11 +555,11 @@ final class MidTripJoinSheet {
             int action = ev.getActionMasked();
             if (!dragActive) return super.onTouchEvent(ev);
             if (action == MotionEvent.ACTION_MOVE) {
-                lastY = ev.getY();
+                lastY = ev.getY() - scroller.getScrollY();
                 int idx = rowIndexAt(ev.getY());
                 if (idx >= 0) applySweepTo(idx);
                 // Smooth edge auto-scroll when dragging near the top or bottom of the scroll viewport.
-                float viewportY = ev.getY() - scroller.getScrollY();
+                float viewportY = lastY;
                 int edge = style.dp(28);
                 int prevStep = scrollStep;
                 if (viewportY < edge) scrollStep = -style.dp(10);

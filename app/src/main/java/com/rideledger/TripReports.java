@@ -20,6 +20,7 @@ final class TripReports {
     private int reportRequest;
     private Dialog reportDialog;
     private String openTripId;
+    private TripStatistics presented;
 
     TripReports(Activity activity, LedgerStore store, Executor reader, LedgerForms forms) {
         this(activity, store, reader, forms, null);
@@ -34,7 +35,11 @@ final class TripReports {
         this.openExport = openExport;
     }
 
-    void start() { foreground = true; }
+    void start() {
+        foreground = true;
+        // A background exchange can finish while the activity listener is disconnected.
+        if (reportDialog != null && reportDialog.isShowing()) show(openTripId);
+    }
 
     void stop() {
         foreground = false;
@@ -51,13 +56,28 @@ final class TripReports {
 
     String openTripId() { return openTripId; }
 
+    void changed(String tripId) {
+        if (tripId != null && tripId.equals(openTripId) && foreground && reportDialog != null) {
+            forms.invalidateReportSettlement(tripId);
+            show(tripId);
+        }
+    }
+
     void show(String tripId) {
         int request = ++reportRequest;
+        String initialRates = presented == null ? null : presented.rates.id;
         reader.execute(() -> {
             try {
                 TripStatistics statistics = TripStatistics.load(activity, store, tripId);
                 main.post(() -> {
-                    if (canShow(request)) showResult(statistics);
+                    if (!canShow(request) || statistics.sameSnapshot(presented)) return;
+                    if (initialRates != null && presented != null && !initialRates.equals(presented.rates.id)) {
+                        // A local rate write completed while the reader was building an older report.
+                        show(tripId);
+                        return;
+                    }
+                    if (tripId.equals(openTripId)) forms.invalidateReportSettlement(tripId);
+                    showResult(statistics);
                 });
             } catch (RuntimeException error) {
                 main.post(() -> {
@@ -74,10 +94,13 @@ final class TripReports {
                 onConverted -> forms.showReportSettlement(statistics, onConverted),
                 openExport == null ? null : () -> openExport.accept(statistics.trip, statistics.hasReceipts));
         reportDialog = dialog;
+        presented = statistics;
         openTripId = statistics.trip.id;
         dialog.setOnDismissListener(ignored -> {
             if (reportDialog == dialog) {
+                invalidatePendingReport();
                 reportDialog = null;
+                presented = null;
                 openTripId = null;
             }
         });

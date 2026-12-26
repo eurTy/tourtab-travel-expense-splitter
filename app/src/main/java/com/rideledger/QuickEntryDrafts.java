@@ -50,6 +50,22 @@ final class QuickEntryDrafts {
     void clearForm(String tripId) { forms.remove(tripId); }
     boolean isSubmitting(String tripId) { return submitting.contains(tripId); }
 
+    static String remapPayer(LedgerStore.Trip trip, int removed, String payer) {
+        int oldIndex = trip.indexOf(payer);
+        if (oldIndex < 0 || oldIndex == removed) return trip.localPerson;
+        return trip.member(oldIndex > removed ? oldIndex - 1 : oldIndex);
+    }
+
+    /** Keep the note, currency, amount and photo. A split belongs to one seat layout only. */
+    void removeSeat(LedgerStore.Trip trip, int removed) {
+        if (lastSaved != null && trip.id.equals(lastSaved.tripId)) lastSaved = null;
+        Bundle draft = form(trip.id);
+        if (draft == null) return;
+        draft.putString("payer", remapPayer(trip, removed, draft.getString("payer")));
+        for (String key : new String[]{"shares", "shareCurrency", "payments", "paymentCurrencies", "paymentCurrency"})
+            draft.remove(key);
+    }
+
     void remember(String tripId, Bundle form) {
         if (isSubmitting(tripId)) return;
         if (form == null) clearForm(tripId);

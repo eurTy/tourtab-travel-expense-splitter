@@ -53,7 +53,8 @@ final class TripReportView {
     private final LedgerStyle style;
     private Map<String, String> convertedQuotes = Collections.emptyMap();
     private CurrencyConversion conversion;
-    private boolean usingReference;
+    private String baseCurrency;
+    private String rateHint;
     private boolean showConverted = true;
     private boolean showMemberOriginal;
 
@@ -78,10 +79,12 @@ final class TripReportView {
                            Runnable openExport) {
         Set<String> allCurrencies = collectCurrencies(statistics.report);
         LedgerCurrencyRates.Config initial = LedgerCurrencyRates.resolve(
-                LedgerCurrencyRates.prefs(activity), statistics.trip.id, allCurrencies);
-        conversion = initial.conversion;
+                statistics.rates, allCurrencies);
+        baseCurrency = initial.baseCurrency;
+        conversion = completeConversion(initial.conversion, allCurrencies);
         convertedQuotes = initial.quotes;
-        usingReference = initial.usingReference;
+        boolean missing = conversion == null && allCurrencies.stream().anyMatch(code -> !code.equals(baseCurrency));
+        rateHint = missing ? " · 汇率未齐" : initial.usingReference ? " · 参考汇率" : "";
         showConverted = conversion != null;
 
         Dialog dialog = new Dialog(activity, R.style.LedgerTheme);
@@ -107,15 +110,15 @@ final class TripReportView {
 
         Runnable[] rebuild = new Runnable[1];
         BiConsumer<String, Map<String, String>> onConverted = (currency, quotes) -> {
-            LedgerCurrencyRates.saveQuotes(LedgerCurrencyRates.prefs(activity), statistics.trip.id, currency, quotes);
-            conversion = new CurrencyConversion(currency, quotes);
+            baseCurrency = currency;
+            conversion = completeConversion(new CurrencyConversion(currency, quotes), allCurrencies);
             convertedQuotes = Collections.unmodifiableMap(new LinkedHashMap<>(quotes));
-            usingReference = false;
-            showConverted = true;
+            rateHint = conversion == null ? " · 汇率未齐" : "";
+            showConverted = conversion != null;
             showMemberOriginal = false;
             rebuild[0].run();
         };
-        Runnable convert = () -> openSettlement.accept(onConverted);
+        Runnable convert = openSettlement == null ? null : () -> openSettlement.accept(onConverted);
         Runnable toggleMemberMode = () -> {
             showMemberOriginal = !showMemberOriginal;
             rebuild[0].run();
@@ -135,8 +138,15 @@ final class TripReportView {
         return dialog;
     }
 
-    private static Set<String> collectCurrencies(LedgerReport report) {
-        Set<String> codes = new LinkedHashSet<>();
+    // Never drop an unquoted currency from totals or try to share partially converted balances.
+    static CurrencyConversion completeConversion(CurrencyConversion rates, Set<String> required) {
+        if (rates == null) return null;
+        for (String code : required) if (rates.factor(code) == null) return null;
+        return rates;
+    }
+
+    static Set<String> collectCurrencies(LedgerReport report) {
+        Set<String> codes = new LinkedHashSet<>(report.settlement.currencies());
         for (LedgerReport.Section section : report.sections) {
             for (LedgerReport.Entry entry : section.entries) {
                 for (LedgerReport.AmountColumn col : entry.amountColumns) {
@@ -145,6 +155,18 @@ final class TripReportView {
             }
         }
         return codes;
+    }
+
+    static int activeExclusions(LedgerReport report, LedgerTotals.MemberPolicy policy) {
+        if (policy.excluded.isEmpty()) return 0;
+        int count = 0;
+        for (LedgerReview.Row row : report.records) {
+            LedgerStore.Event event = row.event;
+            if (policy.excluded.contains(event.id) && "expense".equals(event.kind) &&
+                    "shared".equals(event.data.optString("mode")) &&
+                    LedgerTotals.MemberPolicy.inRange(event, policy.mode, policy.effectiveAt, policy.firstId)) count++;
+        }
+        return count;
     }
 
     private void buildReport(LinearLayout body, TripStatistics statistics, Executor executor,
@@ -211,11 +233,13 @@ final class TripReportView {
         if (!report.memberPolicies.isEmpty()) {
             for (LedgerTotals.MemberPolicy policy : report.memberPolicies.values()) {
                 String who = statistics.trip.nameOf(policy.target);
+                int excluded = activeExclusions(report, policy);
                 String policyText;
                 if ("all_history".equals(policy.mode)) {
-                    policyText = policy.excluded.isEmpty() ? "" : who + " 已排除 " + policy.excluded.size() + " 笔共同支出";
+                    policyText = excluded == 0 ? "" : who + " 已排除 " + excluded + " 笔共同支出";
                 } else {
                     policyText = who + " 自 " + SHORT_DATE.format(new Date(policy.effectiveAt)) + " 起参与共同分摊";
+                    if (excluded > 0) policyText += "，另排除 " + excluded + " 笔";
                 }
                 if (!policyText.isEmpty()) caption(header, policyText, style.muted);
             }
@@ -224,13 +248,13 @@ final class TripReportView {
         LinearLayout totalsCard = summaryCard(body);
         LedgerReport.Section totals = section(report, "支出总计");
         if (totals == null || totals.entries.size() <= 1) {
-            caption(totalsCard, solo ? "暂无支出" : "暂无已同步支出", style.muted);
+            caption(totalsCard, "暂无支出", style.muted);
         } else {
             addTotals(totalsCard, totals);
             addRatioSection(body, section(report, "消费分类"), true);
             addRatioSection(body, section(report, "支出类型"), false);
-            addMemberSection(body, statistics.trip, section(report, "成员付款与承担"), convert, toggleMemberMode);
         }
+        addMemberSection(body, totalsCard, report, convert, toggleMemberMode);
         addFundsSection(body, statistics.trip, section(report, "资金往来"));
         addSection(body, section(report, "账本提醒"));
         if (report.settlement.isComplete()) addSettlementActions(body, statistics, executor);
@@ -263,8 +287,8 @@ final class TripReportView {
         title.setPadding(0, 0, 0, style.dp(4));
         summary.addView(title, new LinearLayout.LayoutParams(FULL, WRAP));
 
-        String base = conversion != null ? conversion.target : "CNY";
-        if (showConverted && conversion != null && original.size() > 1) {
+        String base = baseCurrency;
+        if (showConverted && conversion != null && (original.size() > 1 || !original.containsKey(base))) {
             SortedMap<String, BigInteger> converted = conversion.convertColumn(original);
             BigInteger heroVal = converted.get(base);
             if (heroVal != null) {
@@ -391,124 +415,112 @@ final class TripReportView {
         }
     }
 
-    private void addMemberSection(LinearLayout body, LedgerStore.Trip trip, LedgerReport.Section section,
-                                  Runnable convert, Runnable toggleMemberMode) {
-        if (section == null) return;
-        List<LedgerReport.Entry> rows = filterSectionRows(section);
-        if (rows.isEmpty()) return;
-        View trailing = memberTrailingControls(convert, toggleMemberMode);
-        boolean convertedActive = conversion != null && showConverted && !showMemberOriginal;
-        String singleCur = convertedActive ? singleCurrencyForSection(rows) : singleCurrencyRaw(rows);
-        if (singleCur == null) {
-            // Original multi-currency mode: render matching sleek per-currency RatioBars instead of raw table grids.
-            String base = conversion != null ? conversion.target : "CNY";
-            int sage = activity.getColor(R.color.ledger_cat_lodging);
-            int sand = activity.getColor(R.color.ledger_cat_meals);
-            LinearLayout card = style.sectionCard(body, section.title, trailing);
-            for (int i = 0; i < rows.size(); i++) {
-                LedgerReport.Entry entry = rows.get(i);
-                if (entry.amountColumns.size() < 2) continue;
-                if (i > 0) style.divider(card);
-                List<LedgerReport.AmountColumn> cols = showMemberOriginal ? entry.amountColumns : convertColumns(entry.amountColumns);
-                TreeSet<String> curs = new TreeSet<>(cols.get(0).values.keySet());
-                curs.addAll(cols.get(1).values.keySet());
-                List<String> ordered = new ArrayList<>(curs);
-                ordered.sort((a, b) -> a.equals(base) ? -1 : b.equals(base) ? 1 : a.compareTo(b));
-                int color = LedgerCharts.memberColor(activity, memberSeatIndex(trip, entry.label, i));
-                int shareColor = Color.argb(115, Color.red(color), Color.green(color), Color.blue(color));
+    /** The chart compares expenses only. Net labels also include repayments and the settlement's rounding. */
+    static final class MemberAmounts {
+        final LedgerReport.Entry entry;
+        final Map<String, BigInteger> paid, share;
+        final Map<String, BigInteger> net = new TreeMap<>();
+        final Set<String> currencies = new TreeSet<>();
 
-                LinearLayout block = column();
-                block.setPadding(0, style.dp(8), 0, style.dp(8));
-                TextView memberName = style.heading(entry.label, MEMBER_TITLE_SIZE);
-                block.addView(memberName, new LinearLayout.LayoutParams(FULL, WRAP));
-                for (String cur : ordered) {
-                    BigInteger paid = cols.get(0).values.getOrDefault(cur, BigInteger.ZERO);
-                    BigInteger share = cols.get(1).values.getOrDefault(cur, BigInteger.ZERO);
-                    BigInteger diff = paid.subtract(share);
-                    BigInteger maxCur = BigInteger.ONE.max(paid).max(share);
-                    // Scale bar against max across all members for this currency so comparisons stay honest.
-                    for (LedgerReport.Entry other : rows) {
-                        if (other.amountColumns.size() < 2) continue;
-                        List<LedgerReport.AmountColumn> oCols = showMemberOriginal ? other.amountColumns : convertColumns(other.amountColumns);
-                        maxCur = maxCur.max(oCols.get(0).values.getOrDefault(cur, BigInteger.ZERO));
-                        maxCur = maxCur.max(oCols.get(1).values.getOrDefault(cur, BigInteger.ZERO));
-                    }
-                    double maxD = maxCur.doubleValue();
-
-                    LinearLayout curHead = new LinearLayout(activity);
-                    curHead.setOrientation(LinearLayout.HORIZONTAL);
-                    curHead.setGravity(Gravity.CENTER_VERTICAL);
-                    curHead.setPadding(0, style.dp(8), 0, 0);
-                    TextView curLbl = style.text(cur, 12, style.muted);
-                    curLbl.setTypeface(LedgerStyle.MEDIUM);
-                    String diffText = diff.signum() > 0
-                            ? "应收 +" + formatMinor(diff, cur) + " " + cur
-                            : diff.signum() < 0
-                            ? "应付 " + formatMinor(diff, cur) + " " + cur
-                            : "已平";
-                    int diffColor = diff.signum() > 0 ? sage : diff.signum() < 0 ? sand : style.muted;
-                    TextView diffView = style.text(diffText, 12, diffColor);
-                    diffView.setFontFeatureSettings("tnum");
-                    diffView.setTypeface(LedgerStyle.MEDIUM);
-                    diffView.setGravity(Gravity.END);
-                    curHead.addView(curLbl, new LinearLayout.LayoutParams(0, WRAP, 1));
-                    curHead.addView(diffView, new LinearLayout.LayoutParams(WRAP, WRAP));
-                    block.addView(curHead, new LinearLayout.LayoutParams(FULL, WRAP));
-
-                    block.addView(memberBarRow("实付", formatMinor(paid, cur),
-                            (float) (paid.doubleValue() / maxD), color, false), new LinearLayout.LayoutParams(FULL, WRAP));
-                    block.addView(memberBarRow("承担", formatMinor(share, cur),
-                            (float) (share.doubleValue() / maxD), shareColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
+        MemberAmounts(LedgerReport.Entry entry, CurrencyConversion rates, Map<String, BigInteger[]> balances) {
+            this.entry = entry;
+            Map<String, BigInteger> payments = entry.amountColumns.get(0).values;
+            Map<String, BigInteger> shares = entry.amountColumns.get(1).values;
+            paid = rates == null ? payments : rates.convertColumn(payments);
+            share = rates == null ? shares : rates.convertColumn(shares);
+            currencies.addAll(paid.keySet());
+            currencies.addAll(share.keySet());
+            balances.forEach((code, amounts) -> {
+                BigInteger amount = amounts[entry.memberIndex];
+                if (amount.signum() != 0 || rates != null) {
+                    net.put(code, amount);
+                    currencies.add(code);
                 }
-                card.addView(block, new LinearLayout.LayoutParams(FULL, WRAP));
-            }
-            addRateSettingsRow(card, convert);
+            });
+        }
+    }
+
+    static List<MemberAmounts> memberAmounts(LedgerReport report, CurrencyConversion rates) {
+        LedgerReport.Section section = section(report, "成员付款与承担");
+        if (section == null) return Collections.emptyList();
+        Map<String, BigInteger[]> balances = report.settlement.isComplete()
+                ? report.settlement.memberBalances(rates) : Collections.emptyMap();
+        List<MemberAmounts> rows = new ArrayList<>();
+        for (LedgerReport.Entry entry : section.entries) {
+            if (entry.memberIndex < 0 || entry.amountColumns.size() < 2) continue;
+            rows.add(new MemberAmounts(entry, rates, balances));
+        }
+        return rows;
+    }
+
+    private void addMemberSection(LinearLayout body, LinearLayout totalsCard, LedgerReport report,
+                                  Runnable convert, Runnable toggleMemberMode) {
+        CurrencyConversion rates = showConverted && !showMemberOriginal ? conversion : null;
+        List<MemberAmounts> rows = memberAmounts(report, rates);
+        if (rows.isEmpty()) {
+            if (!collectCurrencies(report).isEmpty()) addRateSettingsRow(totalsCard, convert);
             return;
         }
-        BigInteger maxVal = BigInteger.ONE;
-        for (LedgerReport.Entry entry : rows) {
-            if (entry.amountColumns.size() < 2) continue;
-            List<LedgerReport.AmountColumn> cols = showMemberOriginal ? entry.amountColumns : convertColumns(entry.amountColumns);
-            maxVal = maxVal.max(cols.get(0).values.getOrDefault(singleCur, BigInteger.ZERO));
-            maxVal = maxVal.max(cols.get(1).values.getOrDefault(singleCur, BigInteger.ZERO));
-        }
-        double maxDouble = maxVal.doubleValue();
-        LinearLayout card = style.sectionCard(body, section.title, trailing);
-        int sage = activity.getColor(R.color.ledger_cat_lodging);
-        int sand = activity.getColor(R.color.ledger_cat_meals);
-        for (int i = 0; i < rows.size(); i++) {
-            LedgerReport.Entry entry = rows.get(i);
-            if (entry.amountColumns.size() < 2) continue;
-            if (i > 0) style.divider(card);
-            List<LedgerReport.AmountColumn> cols = showMemberOriginal ? entry.amountColumns : convertColumns(entry.amountColumns);
-            BigInteger paid = cols.get(0).values.getOrDefault(singleCur, BigInteger.ZERO);
-            BigInteger share = cols.get(1).values.getOrDefault(singleCur, BigInteger.ZERO);
-            BigInteger diff = paid.subtract(share);
-            int color = LedgerCharts.memberColor(activity, memberSeatIndex(trip, entry.label, i));
-            int shareColor = Color.argb(115, Color.red(color), Color.green(color), Color.blue(color));
 
+        Map<String, BigInteger> maxima = new TreeMap<>();
+        for (MemberAmounts row : rows) {
+            for (String code : row.currencies) {
+                BigInteger value = row.paid.getOrDefault(code, BigInteger.ZERO)
+                        .max(row.share.getOrDefault(code, BigInteger.ZERO));
+                maxima.merge(code, value.max(BigInteger.ONE), BigInteger::max);
+            }
+        }
+
+        LinearLayout card = style.sectionCard(body, "成员付款与承担", memberTrailingControls(convert, toggleMemberMode));
+        boolean single = maxima.size() == 1;
+        for (int i = 0; i < rows.size(); i++) {
+            MemberAmounts row = rows.get(i);
+            if (i > 0) style.divider(card);
+            int color = LedgerCharts.memberColor(activity, row.entry.memberIndex);
+            int shareColor = Color.argb(115, Color.red(color), Color.green(color), Color.blue(color));
             LinearLayout block = column();
             block.setPadding(0, style.dp(8), 0, style.dp(8));
-            TextView memberName = style.heading(entry.label, MEMBER_TITLE_SIZE);
-            String diffText = diff.signum() > 0
-                    ? "应收 +" + formatMinor(diff, singleCur) + " " + singleCur
-                    : diff.signum() < 0
-                    ? "应付 " + formatMinor(diff, singleCur) + " " + singleCur
-                    : "已平 " + singleCur;
-            int diffColor = diff.signum() > 0 ? sage : diff.signum() < 0 ? sand : style.muted;
-            TextView diffView = style.text(diffText, 12, diffColor);
-            diffView.setTypeface(LedgerStyle.MEDIUM);
-            diffView.setFontFeatureSettings("tnum");
-            diffView.setGravity(Gravity.END);
-            block.addView(style.fittingRow(memberName, diffView), new LinearLayout.LayoutParams(FULL, WRAP));
+            TextView memberName = style.heading(row.entry.label, MEMBER_TITLE_SIZE);
+            if (!single) block.addView(memberName, new LinearLayout.LayoutParams(FULL, WRAP));
 
-            block.addView(memberBarRow("实付", formatMinor(paid, singleCur),
-                    (float) (paid.doubleValue() / maxDouble), color, false), new LinearLayout.LayoutParams(FULL, WRAP));
-            block.addView(memberBarRow("承担", formatMinor(share, singleCur),
-                    (float) (share.doubleValue() / maxDouble), shareColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
+            List<String> ordered = new ArrayList<>(row.currencies);
+            if (ordered.remove(baseCurrency)) ordered.add(0, baseCurrency);
+            for (String code : ordered) {
+                TextView left = single ? memberName : style.text(code, 12, style.muted);
+                if (!single) left.setTypeface(LedgerStyle.MEDIUM);
+                BigInteger balance = report.settlement.isComplete() ? row.net.getOrDefault(code, BigInteger.ZERO) : null;
+                LinearLayout heading = style.fittingRow(left, balanceLabel(balance, code, single));
+                if (!single) heading.setPadding(0, style.dp(8), 0, 0);
+                block.addView(heading, new LinearLayout.LayoutParams(FULL, WRAP));
+
+                // A repayment can be made by a non-spender or in a currency not used for expenses.
+                if (!row.paid.containsKey(code) && !row.share.containsKey(code)) continue;
+                BigInteger paid = row.paid.getOrDefault(code, BigInteger.ZERO);
+                BigInteger share = row.share.getOrDefault(code, BigInteger.ZERO);
+                double max = maxima.get(code).doubleValue();
+                block.addView(memberBarRow("实付", formatMinor(paid, code),
+                        (float) (paid.doubleValue() / max), color, false), new LinearLayout.LayoutParams(FULL, WRAP));
+                block.addView(memberBarRow("承担", formatMinor(share, code),
+                        (float) (share.doubleValue() / max), shareColor, true), new LinearLayout.LayoutParams(FULL, WRAP));
+            }
             card.addView(block, new LinearLayout.LayoutParams(FULL, WRAP));
         }
         addRateSettingsRow(card, convert);
+    }
+
+    private TextView balanceLabel(BigInteger balance, String code, boolean single) {
+        int sign = balance == null ? 0 : balance.signum();
+        String label;
+        if (balance == null) label = "暂无法结算";
+        else if (sign == 0) label = single ? "已平 " + code : "已平";
+        else label = (sign > 0 ? "应收 +" : "应付 ") + formatMinor(balance, code) + " " + code;
+        int color = sign > 0 ? activity.getColor(R.color.ledger_cat_lodging)
+                : sign < 0 ? activity.getColor(R.color.ledger_cat_meals) : style.muted;
+        TextView view = style.text(label, 12, color);
+        view.setFontFeatureSettings("tnum");
+        view.setTypeface(LedgerStyle.MEDIUM);
+        view.setGravity(Gravity.END);
+        return view;
     }
 
     private void addRateSettingsRow(LinearLayout card, Runnable convert) {
@@ -517,10 +529,9 @@ final class TripReportView {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(style.dp(42));
+        row.setMinimumHeight(style.dp(44));
         row.setPadding(0, style.dp(4), 0, style.dp(2));
-        String base = conversion != null ? conversion.target : LedgerCurrencyRates.DEFAULT_BASE;
-        TextView left = style.text("全局原币 " + base, LedgerStyle.CAPTION, style.muted);
+        TextView left = style.text("结算币种 " + baseCurrency + rateHint, LedgerStyle.CAPTION, style.muted);
         TextView right = style.text("调整汇率 ›", LedgerStyle.CAPTION, style.primary);
         right.setTypeface(LedgerStyle.MEDIUM);
         row.addView(left, new LinearLayout.LayoutParams(0, WRAP, 1));

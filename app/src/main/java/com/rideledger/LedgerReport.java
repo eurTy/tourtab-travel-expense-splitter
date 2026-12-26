@@ -12,7 +12,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +26,7 @@ final class LedgerReport {
         final List<AmountColumn> amountColumns;
         final List<Entry> memberTotals;
         final String amountNote;
+        final int memberIndex;
 
         Entry(String label, String value) {
             this(label, value, "");
@@ -37,6 +37,12 @@ final class LedgerReport {
         }
 
         Entry(String label, String value, String amountNote, List<Entry> memberTotals, AmountColumn... amountColumns) {
+            this(-1, label, value, amountNote, memberTotals, amountColumns);
+        }
+
+        Entry(int memberIndex, String label, String value, String amountNote,
+              List<Entry> memberTotals, AmountColumn... amountColumns) {
+            this.memberIndex = memberIndex;
             this.label = label;
             this.value = value;
             this.amountNote = amountNote;
@@ -106,7 +112,6 @@ final class LedgerReport {
         Map<String, Amounts> types = new HashMap<>(), paid = new HashMap<>(), shares = new HashMap<>();
         Map<String, Amounts> fundsByMember = new HashMap<>();
         Map<String, ExchangeAmounts> exchangesByMember = new HashMap<>();
-        Map<ExpenseCategory, Amounts> categories = new EnumMap<>(ExpenseCategory.class);
         Map<String, Amounts> days = new TreeMap<>(Collections.reverseOrder());
         int conflicts = 0, receipts = 0, received = 0, awaitingSync = 0;
         for (int index = 0; index < records.size(); index++) {
@@ -124,7 +129,6 @@ final class LedgerReport {
                     Map<String, Long> totals = multi ? payments.totalsByCurrency() : Collections.singletonMap(code, amount);
                     spending.add(totals);
                     add(types, row.type, totals);
-                    add(categories, ExpenseCategory.fromNote(row.note), totals);
                     add(days, day(row), totals);
                     if (multi) {
                         for (int i = 0; i < trip.people(); i++) {
@@ -132,16 +136,13 @@ final class LedgerReport {
                             long payment = payments.minor(member);
                             if (payment > 0) add(paid, member, payments.currencyOf(member, code), payment);
                         }
-                        JSONObject sharesObj = summary.effectiveShares.getOrDefault(row.id, data.optJSONObject("shares"));
                         List<String> splitParts = new ArrayList<>();
                         Map<String, Map<String, Long>> memberShares = new HashMap<>();
                         for (String cur : totals.keySet()) {
-                            JSONObject curShares = sharesObj == null ? null : sharesObj.optJSONObject(cur);
-                            if (curShares == null) continue;
                             List<String> memberParts = new ArrayList<>();
                             for (int i = 0; i < trip.people(); i++) {
                                 String member = trip.member(i);
-                                long share = curShares.optLong(member);
+                                long share = LedgerTotals.share(trip, summary, row.event, i, cur);
                                 if (share == 0) continue;
                                 memberShares.computeIfAbsent(member, ignored -> new HashMap<>()).put(cur, share);
                                 memberParts.add(trip.nameOf(member) + " " + Money.amountText(share, cur));
@@ -152,13 +153,12 @@ final class LedgerReport {
                         if (!"personal".equals(data.optString("mode")) && !splitParts.isEmpty())
                             records.set(index, withSplit(row, String.join(" / ", splitParts)));
                     } else {
-                        JSONObject effective = summary.effectiveShares.get(row.id);
                         List<String> split = new ArrayList<>();
                         for (int i = 0; i < trip.people(); i++) {
                             String member = trip.member(i);
                             long payment = payments.minor(member);
                             if (payment > 0) add(paid, member, code, payment);
-                            long share = effective != null ? effective.optLong(member) : share(trip, data, member, i);
+                            long share = LedgerTotals.share(trip, summary, row.event, i, code);
                             if (share == 0) continue;
                             add(shares, member, code, share);
                             split.add(trip.nameOf(member) + " " + Money.amountText(share, code));
@@ -205,7 +205,8 @@ final class LedgerReport {
         List<Entry> byType = new ArrayList<>(), byCategory = new ArrayList<>(), byDay = new ArrayList<>();
         for (String type : new String[]{"共同支出", "个人支出", "各自承担", "自定义分摊"})
             addSubtotal(byType, type, types.get(type));
-        categories.forEach((category, amounts) -> addSubtotal(byCategory, category.label, amounts));
+        review.categoryTotals.forEach((category, amounts) -> byCategory.add(
+                new Entry(category.label, formatAmounts(amounts), "", new AmountColumn("", amounts))));
         days.forEach((date, amounts) -> addSubtotal(byDay, date, amounts));
         sections.add(section("支出类型", byType, "暂无支出"));
         sections.add(section("消费分类", byCategory, "暂无支出"));
@@ -227,9 +228,9 @@ final class LedgerReport {
             memberNames.add(name);
             if (contributed != null) memberFunds.add(movementEntry(name, contributed, Collections.emptyList()));
             if (converted != null) memberExchanges.add(converted.entry(name, Collections.emptyList()));
-            if (memberPaid != null || memberShares != null) {
-                memberSpending.add(new Entry(name, "已付 " + subtotal(memberPaid) + "\n应承担 " + subtotal(memberShares), "",
-                        column("已付", memberPaid), column("分摊", memberShares)));
+            if (memberPaid != null || memberShares != null || review.settlementAmounts.hasNet(i)) {
+                memberSpending.add(new Entry(i, name, "已付 " + subtotal(memberPaid) + "\n应承担 " + subtotal(memberShares),
+                        "", Collections.emptyList(), column("已付", memberPaid), column("分摊", memberShares)));
             }
             if (!summary.incomplete && !cash.isEmpty()) {
                 List<String> amounts = new ArrayList<>();
@@ -247,7 +248,7 @@ final class LedgerReport {
         movements.add(exchanges.entry("换汇", memberExchanges));
         sections.add(new Section("资金往来", movements));
         sections.add(section("当前现金", balances, summary.incomplete ? "金额超出汇总范围" : "暂无现金记录"));
-        sections.add(section("当前结算", settlement(trip, summary, review),
+        sections.add(section("当前结算", settlement(review),
                 summary.incomplete ? "金额超出汇总范围" : "暂无待还款"));
 
         List<Entry> images = new ArrayList<>();
@@ -277,26 +278,12 @@ final class LedgerReport {
         return summary.teamCash.getOrDefault(member, Collections.emptyMap());
     }
 
-    private static List<Entry> settlement(LedgerStore.Trip trip, LedgerStore.Summary summary, LedgerReview review) {
+    private static List<Entry> settlement(LedgerReview review) {
         List<Entry> entries = new ArrayList<>();
-        if (summary.incomplete) return entries;
+        if (review.incomplete) return entries;
         for (LedgerSettlement.Debt debt : review.settlement)
             entries.add(new Entry(debt.payer + " → " + debt.recipient, String.join("、", debt.amounts)));
-        if (trip.team == null) {
-            for (Map.Entry<String, Long> debt : new TreeMap<>(summary.debtBToA).entrySet()) {
-                long amount = debt.getValue();
-                if (amount == 0) continue;
-                String direction = amount > 0 ? trip.personB + " → " + trip.personA : trip.personA + " → " + trip.personB;
-                entries.add(new Entry(direction, decimal(BigInteger.valueOf(amount).abs(), debt.getKey()) + " " + debt.getKey()));
-            }
-        }
         return entries;
-    }
-
-    static long share(LedgerStore.Trip trip, JSONObject data, String member, int index) {
-        if (trip.team != null) return data.optJSONObject("shares").optLong(member);
-        long amount = data.optLong("amount"), first = Money.shareA(amount, data.optInt("shareA"));
-        return index == 0 ? first : amount - first;
     }
 
     private static LedgerReview.Row withSplit(LedgerReview.Row row, String split) {
@@ -347,6 +334,12 @@ final class LedgerReport {
         return new BigDecimal(minor, Money.scale(code)).toPlainString();
     }
 
+    private static String formatAmounts(Map<String, BigInteger> values) {
+        List<String> amounts = new ArrayList<>();
+        values.forEach((code, amount) -> amounts.add(decimal(amount, code) + " " + code));
+        return String.join("、", amounts);
+    }
+
     private static final class Amounts {
         final Map<String, BigInteger> values = new TreeMap<>();
         int count;
@@ -362,11 +355,7 @@ final class LedgerReport {
             count++;
         }
 
-        String format() {
-            List<String> amounts = new ArrayList<>();
-            values.forEach((code, amount) -> amounts.add(decimal(amount, code) + " " + code));
-            return String.join("、", amounts);
-        }
+        String format() { return formatAmounts(values); }
     }
 
     private static final class ExchangeAmounts {

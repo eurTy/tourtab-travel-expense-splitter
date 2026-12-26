@@ -30,7 +30,6 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
-import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -99,20 +98,9 @@ final class ReviewPanel extends ListView {
         this.actions = actions;
         this.confirmedThrough = confirmedThrough;
         Set<String> allCurrencies = new LinkedHashSet<>(model.cashTotal.keySet());
-        for (LedgerReview.Row r : model.records) {
-            if (!"expense".equals(r.event.kind)) continue;
-            try {
-                ExpensePayments p = ExpensePayments.read(r.event.data);
-                if (p.isMultiCurrency()) allCurrencies.addAll(p.totalsByCurrency().keySet());
-                else {
-                    String c = r.event.data.optString("currency");
-                    if (!c.isEmpty()) allCurrencies.add(c);
-                }
-            } catch (Exception ignored) {}
-        }
-        String basePref = (preferredCurrency != null && !preferredCurrency.isEmpty())
-                ? preferredCurrency : LedgerCurrencyRates.baseCurrency(LedgerCurrencyRates.prefs(context));
-        rateConfig = LedgerCurrencyRates.resolve(LedgerCurrencyRates.prefs(context), tripId, basePref, allCurrencies);
+        allCurrencies.addAll(model.spentMinor.keySet());
+        allCurrencies.addAll(model.settlementAmounts.currencies());
+        rateConfig = LedgerCurrencyRates.resolve(model.rates, allCurrencies);
         int inset = style.contentInset(style.windowWidth(), LedgerStyle.PAGE_INSET, LedgerStyle.FORM_MAX_WIDTH);
         setDivider(null);
         setVerticalScrollBarEnabled(false);
@@ -146,23 +134,9 @@ final class ReviewPanel extends ListView {
         LinearLayout spending = style.sectionCard(header, "总支出", summaryMeta);
         if (model.hasSpending) {
             String[] origTokens = model.spending.split("、");
-            if (rateConfig.conversion != null && origTokens.length > 1) {
-                Map<String, BigInteger> spentMinor = new TreeMap<>();
-                for (LedgerReview.Row r : model.records) {
-                    if (!"expense".equals(r.event.kind)) continue;
-                    try {
-                        ExpensePayments p = ExpensePayments.read(r.event.data);
-                        if (p.isMultiCurrency()) {
-                            for (Map.Entry<String, Long> e : p.totalsByCurrency().entrySet()) {
-                                spentMinor.merge(e.getKey(), BigInteger.valueOf(e.getValue()), BigInteger::add);
-                            }
-                        } else {
-                            String c = r.event.data.optString("currency");
-                            long a = r.event.data.optLong("amount");
-                            if (!c.isEmpty() && a > 0) spentMinor.merge(c, BigInteger.valueOf(a), BigInteger::add);
-                        }
-                    } catch (Exception ignored) {}
-                }
+            if (rateConfig.conversion != null && (origTokens.length > 1 ||
+                    !origTokens[0].endsWith(" " + rateConfig.baseCurrency))) {
+                Map<String, BigInteger> spentMinor = model.spentMinor;
                 Map<String, BigInteger> convSpent = rateConfig.conversion.convertColumn(spentMinor);
                 BigInteger baseTotal = convSpent.get(rateConfig.baseCurrency);
                 if (baseTotal != null) {
@@ -172,15 +146,6 @@ final class ReviewPanel extends ListView {
                     df.setMinimumFractionDigits(sc);
                     df.setMaximumFractionDigits(sc);
                     String heroStr = df.format(new BigDecimal(baseTotal, sc)) + " " + rateConfig.baseCurrency;
-                    List<String> combined = new ArrayList<>();
-                    combined.add(heroStr);
-                    for (String tok : origTokens) {
-                        if (tok.endsWith(" " + rateConfig.baseCurrency)) {
-                            combined.add(tok.replace(" " + rateConfig.baseCurrency, "") + " " + rateConfig.baseCurrency);
-                        } else {
-                            combined.add(tok);
-                        }
-                    }
                     // Render hero converted total + compact 2-col original breakdown.
                     TextView hero = style.text(style.styledMoney(heroStr.replace(' ', '\u00a0'), 0.86f, 0.56f),
                             28, style.title);
@@ -235,7 +200,7 @@ final class ReviewPanel extends ListView {
             } else {
                 style.spendingTotals(spending, origTokens, rateConfig.baseCurrency);
             }
-            addSpendingDonut(spending, model, rateConfig.baseCurrency);
+            addSpendingDonut(spending, model);
         } else {
             TextView total = style.text(model.spending, LedgerStyle.BODY, style.muted);
             total.setPadding(0, dp(8), 0, dp(2));
@@ -318,46 +283,12 @@ final class ReviewPanel extends ListView {
         populateBalanceCurrency(content, model, currencies.get(0));
     }
 
-    private void addSpendingDonut(LinearLayout spending, LedgerReview model, String preferredCurrency) {
-        Map<String, Map<ExpenseCategory, BigInteger>> byCur = new TreeMap<>();
-        for (LedgerReview.Row row : model.records) {
-            if (!"expense".equals(row.event.kind)) continue;
-            ExpenseCategory category = ExpenseCategory.fromNote(row.note);
-            org.json.JSONObject data = row.event.data;
-            try {
-                ExpensePayments payments = ExpensePayments.read(data);
-                if (payments.isMultiCurrency()) {
-                    for (Map.Entry<String, Long> e : payments.totalsByCurrency().entrySet()) {
-                        byCur.computeIfAbsent(e.getKey(), ignored -> new EnumMap<>(ExpenseCategory.class))
-                                .merge(category, BigInteger.valueOf(e.getValue()), BigInteger::add);
-                    }
-                } else {
-                    String cur = data.optString("currency");
-                    long amount = data.optLong("amount");
-                    if (!cur.isEmpty() && amount > 0) {
-                        byCur.computeIfAbsent(cur, ignored -> new EnumMap<>(ExpenseCategory.class))
-                                .merge(category, BigInteger.valueOf(amount), BigInteger::add);
-                    }
-                }
-            } catch (Exception ignored) {}
-        }
-        if (byCur.isEmpty()) return;
+    private void addSpendingDonut(LinearLayout spending, LedgerReview model) {
+        if (model.spentMinor.isEmpty()) return;
         String chartCur = rateConfig.baseCurrency;
-        Map<ExpenseCategory, BigInteger> catMap = new EnumMap<>(ExpenseCategory.class);
-        if (rateConfig.conversion != null) {
-            for (Map.Entry<String, Map<ExpenseCategory, BigInteger>> curEntry : byCur.entrySet()) {
-                for (Map.Entry<ExpenseCategory, BigInteger> catEntry : curEntry.getValue().entrySet()) {
-                    Map<String, BigInteger> one = Collections.singletonMap(curEntry.getKey(), catEntry.getValue());
-                    BigInteger conv = rateConfig.conversion.convertColumn(one).get(chartCur);
-                    if (conv != null) catMap.merge(catEntry.getKey(), conv, BigInteger::add);
-                }
-            }
-        }
-        if (catMap.isEmpty()) {
-            chartCur = (preferredCurrency != null && !preferredCurrency.isEmpty() && byCur.containsKey(preferredCurrency))
-                    ? preferredCurrency : byCur.keySet().iterator().next();
-            catMap = byCur.get(chartCur);
-        }
+        if (rateConfig.conversion == null && !model.spentMinor.containsKey(chartCur))
+            chartCur = model.spentMinor.keySet().iterator().next();
+        Map<ExpenseCategory, BigInteger> catMap = model.chartAmounts(chartCur, rateConfig.conversion);
         BigInteger totalMinor = BigInteger.ZERO;
         for (BigInteger v : catMap.values()) totalMinor = totalMinor.add(v);
         if (totalMinor.signum() <= 0) return;
@@ -441,9 +372,9 @@ final class ReviewPanel extends ListView {
             activeIdx[0] = idx;
             highlight[0].run();
         });
-        java.text.DecimalFormat centerFmt = new java.text.DecimalFormat("#,##0",
-                java.text.DecimalFormatSymbols.getInstance(Locale.US));
-        String centerVal = centerFmt.format(new BigDecimal(totalMinor, Money.scale(chartCur)).setScale(0, java.math.RoundingMode.HALF_UP));
+        BigInteger spent = rateConfig.conversion == null ? model.spentMinor.get(chartCur)
+                : rateConfig.conversion.convertColumn(model.spentMinor).get(chartCur);
+        String centerVal = legendFmt.format(new BigDecimal(spent, Money.scale(chartCur)));
         donut.setData(slices, centerVal, chartCur);
         row.addView(legend, new LinearLayout.LayoutParams(0, -2, 1));
         spending.addView(row, new LinearLayout.LayoutParams(-1, -2));

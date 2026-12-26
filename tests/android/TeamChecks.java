@@ -338,6 +338,51 @@ final class TeamChecks {
             }
         });
 
+        sink.check("mid-trip: record before enrollment, register, edit, repay, resync and undo rule", () -> {
+            try (Device a = new Device(base); Device b = new Device(base)) {
+                a.trip = a.store.createOpenTeam("半途加入", "Lea", 2);
+                LedgerActions organizer = new LedgerActions(a.store);
+                organizer.expense(a.trip, "m1", "CNY", "120", false, "before");
+                LedgerStore.Event before = a.store.summary(a.trip.id).visible.get(0);
+                JSONObject policy = new JSONObject().put("target", "m2").put("mode", "after_join")
+                        .put("effectiveAt", before.at + 1).put("memberName", a.trip.nameOf("m2"));
+                a.store.saveMemberPolicy(a.trip, null, policy);
+                a.store.saveRates(a.trip.id, TripRates.EMPTY, "CNY", Collections.singletonMap("USD", "0.125"));
+                b.trip = b.store.joinTrip(a.store.inviteCode(a.trip), "Noah");
+                require(exchange(b, a).complete(), "enrollment failed");
+                a.reopen();
+                b.reopen();
+                require("Noah".equals(a.trip.nameOf("m2")) && b.store.teamReady(b.trip), "slot did not bind");
+                LedgerStore.Summary first = b.store.summary(b.trip.id);
+                require(first.visible.size() == 1 && first.rates.quotes.get("USD").equals("0.125")
+                        && LedgerTotals.share(b.trip, first, first.visible.get(0), 1, "CNY") == 0,
+                        "pre-registration policy or exchange rate missing");
+                organizer = new LedgerActions(a.store);
+                organizer.editExpense(a.trip, before, "m1", "CNY", "130.01", 0, null, "old edited");
+                organizer.expense(a.trip, "m1", "USD", "12", false, "after");
+                new LedgerActions(b.store).transfer(b.trip, "m2", "m1", "CNY", "10");
+                require(exchange(a, b).complete() && exchange(b, a).complete(), "offline replay failed");
+                for (Device d : Arrays.asList(a, b)) {
+                    LedgerStore.Summary s = d.store.summary(d.trip.id);
+                    LedgerStore.Event old = s.visible.stream().filter(e -> e.id.equals(before.id)).findFirst().get();
+                    require(s.visible.size() == 3 && old.at == before.at
+                            && LedgerTotals.share(d.trip, s, old, 0, "CNY") == 13001
+                            && LedgerTotals.share(d.trip, s, old, 1, "CNY") == 0
+                            && s.teamNet.get("m1").get("CNY") == -1000L && s.teamNet.get("m1").get("USD") == 600L,
+                            "revision moved the cutoff, replay duplicated an entry or repayment lost");
+                    java.io.StringWriter csv = new java.io.StringWriter();
+                    LedgerCsv.write(csv, d.store.snapshot(d.trip.id));
+                    require(csv.toString().contains("130.01,130.01,0.00,0.00"), "late CSV ignored enrollment rule");
+                }
+                a.store.saveMemberPolicy(a.trip, a.store.summary(a.trip.id).memberPolicies.get("m2"),
+                        new JSONObject().put("target", "m2").put("mode", "all_history").put("effectiveAt", 0L));
+                require(exchange(b, a).complete() && exchange(a, b).complete(), "reset did not reach peer");
+                require(a.count() == b.count() && b.store.summary(b.trip.id).visible.size() == 3
+                        && b.store.summary(b.trip.id).teamNet.get("m1").get("CNY") == 5500L,
+                        "full history reset lost a cent or recorded a duplicate");
+            }
+        });
+
         sink.check("team: five devices converge by forwarding with the creator offline and a late peer", () -> {
             try (Device a = new Device(base); Device b = new Device(base); Device c = new Device(base);
                  Device d = new Device(base); Device e = new Device(base)) {

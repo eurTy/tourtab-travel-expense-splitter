@@ -189,8 +189,14 @@ final class LedgerCharts {
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
             float sp = getResources().getDisplayMetrics().scaledDensity;
-            centerTitlePaint.setTextSize(13f * sp);
-            centerSubPaint.setTextSize(10.5f * sp);
+            centerTitlePaint.setTextSize(Math.min(13f * sp, dp(16)));
+            centerSubPaint.setTextSize(Math.min(10.5f * sp, dp(12)));
+            // Keep the exact total in the header. A long value must never cross the ring.
+            float available = size - activeStroke - dp(10);
+            if (selectedIndex < 0 && !subText.isEmpty() && centerTitlePaint.measureText(titleText) > available) {
+                titleText = subText;
+                subText = "";
+            }
             if (subText.isEmpty()) {
                 float offset = (centerTitlePaint.descent() + centerTitlePaint.ascent()) / 2f;
                 canvas.drawText(titleText, cx, cy - offset, centerTitlePaint);

@@ -24,7 +24,7 @@ final class LedgerSettlement {
     }
 
     private final List<String> members = new ArrayList<>();
-    private final Map<String, long[]> balances = new TreeMap<>();
+    private final Map<String, BigInteger[]> balances = new TreeMap<>();
     private final boolean incomplete;
 
     LedgerSettlement(LedgerStore.Trip trip, LedgerStore.Summary summary) {
@@ -35,19 +35,35 @@ final class LedgerSettlement {
             members.add(trip.nameOf(member));
             for (Map.Entry<String, Long> entry : summary.teamNet.getOrDefault(member, Collections.emptyMap()).entrySet()) {
                 if (entry.getValue() != 0)
-                    balances.computeIfAbsent(entry.getKey(), code -> new long[people])[i] = entry.getValue();
+                    balances.computeIfAbsent(entry.getKey(), code -> {
+                        BigInteger[] seats = new BigInteger[people];
+                        Arrays.fill(seats, BigInteger.ZERO);
+                        return seats;
+                    })[i] = BigInteger.valueOf(entry.getValue());
             }
         }
+        // Older two-person ledgers store only B's remaining debt to A.
+        if (trip.team == null) summary.debtBToA.forEach((code, amount) -> {
+            if (amount != 0) {
+                BigInteger a = BigInteger.valueOf(amount);
+                balances.put(code, new BigInteger[]{a, a.negate()});
+            }
+        });
     }
 
     Set<String> currencies() { return Collections.unmodifiableSet(balances.keySet()); }
 
     boolean isComplete() { return !incomplete; }
 
+    boolean hasNet(int member) {
+        for (BigInteger[] seats : balances.values()) if (seats[member].signum() != 0) return true;
+        return false;
+    }
+
     boolean sameBalances(LedgerSettlement other) {
         if (incomplete != other.incomplete || !members.equals(other.members) || !currencies().equals(other.currencies()))
             return false;
-        for (Map.Entry<String, long[]> entry : balances.entrySet()) {
+        for (Map.Entry<String, BigInteger[]> entry : balances.entrySet()) {
             if (!Arrays.equals(entry.getValue(), other.balances.get(entry.getKey()))) return false;
         }
         return true;
@@ -55,26 +71,38 @@ final class LedgerSettlement {
 
     List<Debt> byCurrency() {
         Map<Integer, List<String>> payments = new TreeMap<>();
-        balances.forEach((code, amounts) -> {
-            BigInteger[] remaining = Arrays.stream(amounts).mapToObj(BigInteger::valueOf).toArray(BigInteger[]::new);
-            match(remaining, code, payments);
-        });
+        memberBalances(null).forEach((code, remaining) -> match(remaining, code, payments));
         return debts(payments);
     }
 
     List<Debt> convert(String target, Map<String, String> quotes) {
         if (incomplete) throw new IllegalArgumentException("结算金额不完整，暂无法折算");
         CurrencyConversion conversion = new CurrencyConversion(target, quotes);
+        Map<Integer, List<String>> payments = new TreeMap<>();
+        match(convertedBalances(conversion), conversion.target, payments);
+        return debts(payments);
+    }
+
+    /** Fresh seat-indexed net amounts after repayments. Matching consumes its copy, never this snapshot. */
+    Map<String, BigInteger[]> memberBalances(CurrencyConversion conversion) {
+        if (conversion != null) return Collections.singletonMap(conversion.target, convertedBalances(conversion));
+        Map<String, BigInteger[]> original = new TreeMap<>();
+        balances.forEach((code, amounts) -> original.put(code, amounts.clone()));
+        return original;
+    }
+
+    // Both the member badges and the transfer plan assign rounding remainders in the same order.
+    private BigInteger[] convertedBalances(CurrencyConversion conversion) {
         BigInteger[] net = new BigInteger[members.size()];
         Arrays.fill(net, BigInteger.ZERO);
-        for (Map.Entry<String, long[]> entry : balances.entrySet()) {
+        for (Map.Entry<String, BigInteger[]> entry : balances.entrySet()) {
             String source = entry.getKey();
             BigInteger factor = conversion.factor(source);
             if (factor == null)
                 throw new IllegalArgumentException("请输入 " + source + " 的有效汇率（大于 0）");
-            long[] amounts = entry.getValue();
+            BigInteger[] amounts = entry.getValue();
             for (int i = 0; i < amounts.length; i++)
-                net[i] = net[i].add(factor.multiply(BigInteger.valueOf(amounts[i])));
+                net[i] = net[i].add(factor.multiply(amounts[i]));
         }
         if (Arrays.stream(net).reduce(BigInteger.ZERO, BigInteger::add).signum() != 0)
             throw new IllegalArgumentException("成员结算金额不平衡，请核对账目");
@@ -82,9 +110,7 @@ final class LedgerSettlement {
         Arrays.fill(rounded, BigInteger.ZERO);
         roundSide(conversion, net, rounded, 1);
         roundSide(conversion, net, rounded, -1);
-        Map<Integer, List<String>> payments = new TreeMap<>();
-        match(rounded, conversion.target, payments);
-        return debts(payments);
+        return rounded;
     }
 
     /** Round the total once on each side, then assign minor units by the largest remainders. */

@@ -27,10 +27,16 @@ final class LedgerTotals {
         final long effectiveAt;
         final long at;
         final Set<String> excluded;
-        final String memberName;
+        final String memberName, firstId;
 
         MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
                      Set<String> excluded, String memberName) {
+            this(eventId, target, mode, effectiveAt, at, excluded, memberName, "");
+        }
+
+        MemberPolicy(String eventId, String target, String mode, long effectiveAt, long at,
+                     Set<String> excluded, String memberName, String firstId) {
+            this.firstId = firstId;
             this.eventId = eventId;
             this.target = target;
             this.mode = mode;
@@ -41,8 +47,12 @@ final class LedgerTotals {
         }
 
         boolean participates(Event expense) {
-            if ("all_history".equals(mode)) return !excluded.contains(expense.id);
-            return expense.at >= effectiveAt && !excluded.contains(expense.id);
+            return inRange(expense, mode, effectiveAt, firstId) && !excluded.contains(expense.id);
+        }
+
+        static boolean inRange(Event expense, String mode, long effectiveAt, String firstId) {
+            return "all_history".equals(mode) || expense.at > effectiveAt
+                    || (expense.at == effectiveAt && expense.id.compareTo(firstId) >= 0);
         }
     }
 
@@ -68,7 +78,7 @@ final class LedgerTotals {
                 }
             }
             active.put(target, new MemberPolicy(event.id, target, mode, effectiveAt, event.at,
-                    excluded, d.optString("memberName", "")));
+                    excluded, d.optString("memberName", ""), d.optString("firstId", "")));
         }
         return active;
     }
@@ -92,17 +102,39 @@ final class LedgerTotals {
     private static JSONObject reSplitSingleObject(Event event, JSONObject shares,
                                                   Map<String, MemberPolicy> policies) throws JSONException {
         List<String> allKeys = new ArrayList<>();
-        List<String> eligible = new ArrayList<>();
         long total = 0L;
         Iterator<String> keys = shares.keys();
         while (keys.hasNext()) {
             String member = keys.next();
+            // A zero initial share is still a seat, e.g. splitting one yen three ways.
             allKeys.add(member);
-            total += shares.getLong(member);
+            total = Math.addExact(total, shares.getLong(member));
+        }
+        // JSON key order is not a financial rule. Use pinned seats m1..m5, or
+        // their original order if a backup was restored by another member.
+        Collections.sort(allKeys);
+        List<String> order = splitOrder(event.data.optJSONArray("splitOrder"), allKeys);
+        List<String> eligible = new ArrayList<>();
+        for (String member : order) {
             MemberPolicy policy = policies.get(member);
             if (policy == null || policy.participates(event)) eligible.add(member);
         }
         if (eligible.isEmpty() || eligible.size() == allKeys.size()) return shares;
+        return evenShares(total, eligible);
+    }
+
+    static List<String> splitOrder(JSONArray saved, List<String> seats) {
+        if (saved == null || saved.length() != seats.size()) return seats;
+        List<String> order = new ArrayList<>(seats.size());
+        for (int i = 0; i < saved.length(); i++) {
+            String member = saved.optString(i);
+            if (!seats.contains(member) || order.contains(member)) return seats;
+            order.add(member);
+        }
+        return order;
+    }
+
+    static JSONObject evenShares(long total, List<String> eligible) throws JSONException {
         JSONObject projected = new JSONObject();
         int n = eligible.size();
         long base = total / n;
@@ -113,8 +145,21 @@ final class LedgerTotals {
         return projected;
     }
 
+    /** Read the same per-member, per-currency allocation used by the settlement replay. */
+    static long share(LedgerStore.Trip trip, Summary summary, Event expense, int index, String currency) {
+        JSONObject data = expense.data;
+        if (trip.team == null) {
+            long amount = data.optLong("amount"), first = Money.shareA(amount, data.optInt("shareA"));
+            return index == 0 ? first : amount - first;
+        }
+        JSONObject shares = summary.effectiveShares.getOrDefault(expense.id, data.optJSONObject("shares"));
+        JSONObject byCurrency = shares.optJSONObject(currency);
+        return (byCurrency == null ? shares : byCurrency).optLong(trip.member(index));
+    }
+
     static Summary calculate(boolean team, List<Event> all) {
         Summary summary = new Summary();
+        summary.rates = TripRates.current(all);
         Map<String, MemberPolicy> policies = team ? extractPolicies(all) : Collections.emptyMap();
         summary.memberPolicies.putAll(policies);
         for (Event event : LedgerRevisions.visibleRecords(all)) {

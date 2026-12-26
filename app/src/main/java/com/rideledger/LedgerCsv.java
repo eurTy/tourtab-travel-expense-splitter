@@ -34,7 +34,8 @@ final class LedgerCsv {
         for (LedgerReceipts.Entry receipt : snapshot.receipts) {
             if (!receipt.digest.isEmpty()) receipts.put(receipt.eventId, receipt);
         }
-        List<LedgerStore.Event> records = snapshot.totals().visible;
+        LedgerStore.Summary summary = snapshot.totals();
+        List<LedgerStore.Event> records = summary.visible;
         records.sort(Comparator.comparingLong((LedgerStore.Event event) -> event.at)
                 .thenComparing(event -> event.id).reversed());
         SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
@@ -42,12 +43,13 @@ final class LedgerCsv {
         writer.write('\ufeff');
         writeRow(writer, header);
         for (LedgerStore.Event event : records) {
-            writeRow(writer, cells(event, trip, members, clock, receipts.get(event.id)));
+            writeRow(writer, cells(event, trip, summary, members, clock, receipts.get(event.id)));
         }
     }
 
-    private static List<String> cells(LedgerStore.Event event, LedgerStore.Trip trip, List<String> members,
-                                      SimpleDateFormat clock, LedgerReceipts.Entry receipt) throws JSONException {
+    private static List<String> cells(LedgerStore.Event event, LedgerStore.Trip trip, LedgerStore.Summary summary,
+                                      List<String> members, SimpleDateFormat clock,
+                                      LedgerReceipts.Entry receipt) throws JSONException {
         JSONObject data = event.data;
         String type, category = "", payer = "", recipient = "", handler = "", receivedCurrency = "", receivedAmount = "";
         String currency = data.optString("currency"), note = data.optString("note");
@@ -106,17 +108,15 @@ final class LedgerCsv {
                 long paidVal = payments.minor(member);
                 String paidCur = payments.currencyOf(member, currency);
                 cells.add(paidVal == 0 ? "" : Money.amountText(paidVal, paidCur) + " " + paidCur);
-                JSONObject sharesObj = data.optJSONObject("shares");
                 List<String> shareParts = new ArrayList<>();
                 for (String cur : payments.totalsByCurrency().keySet()) {
-                    JSONObject curShares = sharesObj == null ? null : sharesObj.optJSONObject(cur);
-                    long sv = curShares == null ? 0 : curShares.optLong(member);
+                    long sv = LedgerTotals.share(trip, summary, event, i, cur);
                     if (sv > 0) shareParts.add(Money.amountText(sv, cur) + " " + cur);
                 }
                 cells.add(String.join(" + ", shareParts));
             } else {
                 cells.add(Money.amountText(payments.minor(member), currency));
-                cells.add(Money.amountText(LedgerReport.share(trip, data, member, i), currency));
+                cells.add(Money.amountText(LedgerTotals.share(trip, summary, event, i, currency), currency));
             }
         }
         return cells;

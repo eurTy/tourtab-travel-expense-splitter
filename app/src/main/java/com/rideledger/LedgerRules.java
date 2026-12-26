@@ -43,6 +43,8 @@ final class LedgerRules {
                             && (trip.team == null || !d.getString("fromCurrency").equals(d.getString("toCurrency")));
                 case "delete":
                     return trip.team == null ? !d.getString("target").isEmpty() : PeerIdentity.valid(d.getString("target"));
+                case TripRates.KIND:
+                    return TripRates.decode(event.id, d) != null;
                 case "member_policy":
                     return validMemberPolicy(trip, d);
                 case "edit":
@@ -63,6 +65,8 @@ final class LedgerRules {
         String mode = data.getString("mode");
         if (!"after_join".equals(mode) && !"from_time".equals(mode) && !"all_history".equals(mode)) return false;
         if (exactLong(data, "effectiveAt") < 0) return false;
+        if (data.has("firstId") && (!"from_time".equals(mode) || !PeerIdentity.valid(data.getString("firstId"))))
+            return false;
         if (data.has("excluded")) {
             org.json.JSONArray excluded = data.getJSONArray("excluded");
             for (int i = 0; i < excluded.length(); i++) {

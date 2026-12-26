@@ -2,6 +2,7 @@ package com.rideledger;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
@@ -49,6 +50,10 @@ final class LedgerActions {
     private final LedgerStore store;
 
     LedgerActions(LedgerStore store) { this.store = store; }
+
+    TripRates saveRates(String tripId, TripRates expected, String base, java.util.Map<String, String> quotes) {
+        return store.saveRates(tripId, expected, base, quotes);
+    }
 
     void expense(LedgerStore.Trip trip, String payer, String rawCurrency, String rawAmount,
                  boolean personal, String note) throws Exception {
@@ -152,6 +157,16 @@ final class LedgerActions {
                                           String rawAmount, boolean personal, CustomSplit split,
                                           ExpensePayments payments, String note) throws Exception {
         code = Money.code(payments == null ? code : payments.requireMultiple().primaryCurrency());
+        JSONObject data = new JSONObject();
+        // A non-organizer restore can make an existing member the first seat.
+        // Keep the original remainder order on subsequent edits in every currency.
+        List<String> restoredOrder = null;
+        if (old != null && old.has("splitOrder")) {
+            List<String> seats = new ArrayList<>();
+            for (int i = 0; i < trip.people(); i++) seats.add(trip.member(i));
+            restoredOrder = LedgerTotals.splitOrder(old.optJSONArray("splitOrder"), seats);
+            data.put("splitOrder", new JSONArray(restoredOrder));
+        }
         if (payments != null && payments.isMultiCurrency()) {
             if (split != null) throw new IllegalArgumentException("多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担");
             long primaryAmount = payments.total;
@@ -168,10 +183,11 @@ final class LedgerActions {
                     }
                     sharesByCur.put(cur, personalShares);
                 } else {
-                    sharesByCur.put(cur, trip.team.shares(curTotal, firstPayer, false));
+                    sharesByCur.put(cur, restoredOrder == null ? trip.team.shares(curTotal, firstPayer, false)
+                            : LedgerTotals.evenShares(curTotal, restoredOrder));
                 }
             }
-            return new JSONObject().put("currency", code).put("amount", primaryAmount)
+            return data.put("currency", code).put("amount", primaryAmount)
                     .put("mode", mode).put("note", note.trim())
                     .put("payments", payments.json()).put("shares", sharesByCur);
         }
@@ -185,7 +201,7 @@ final class LedgerActions {
         if (payments != null && payments.total != amount)
             throw new IllegalArgumentException("付款合计和分摊合计必须一致");
         String mode = split != null ? "custom" : personal ? "personal" : "shared";
-        JSONObject data = new JSONObject().put("currency", code).put("amount", amount)
+        data.put("currency", code).put("amount", amount)
                 .put("mode", mode).put("note", note.trim());
         if (payments == null) data.put("payer", payer);
         else data.put("payments", payments.json());
@@ -196,6 +212,7 @@ final class LedgerActions {
         if (split != null) shares = split.shares;
         else if (sameSplit) shares = old.getJSONObject("shares");
         else if (personal && payments != null) shares = payments.json();
+        else if (!personal && restoredOrder != null) shares = LedgerTotals.evenShares(amount, restoredOrder);
         else shares = trip.team.shares(amount, payer, personal);
         return data.put("shares", shares);
     }

@@ -23,6 +23,13 @@
         <item name="android:colorControlHighlight">@color/ledger_pressed</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
+    <style name="LedgerSheetHost" parent="LedgerGlassDialog">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
     <style name="LedgerSheetMotion">
         <item name="android:windowEnterAnimation">@anim/ledger_rise</item>
         <item name="android:windowExitAnimation">@anim/ledger_fall</item>

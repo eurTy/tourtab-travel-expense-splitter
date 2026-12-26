@@ -6,14 +6,14 @@ import android.content.SharedPreferences;
 import org.json.JSONObject;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.math.MathContext;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Global display base currency (default CNY) and saved/reference conversion quotes (1 base = rate source). */
+/** Trip display currency (default CNY) and saved/reference conversion quotes (1 base = rate source). */
 final class LedgerCurrencyRates {
     static final String PREFS_NAME = "ui";
     static final String KEY_BASE_CURRENCY = "base_currency";
@@ -70,12 +70,6 @@ final class LedgerCurrencyRates {
         return valid.isEmpty() ? DEFAULT_BASE : valid;
     }
 
-    static void saveBaseCurrency(SharedPreferences prefs, String code) {
-        if (prefs == null) return;
-        String valid = CurrencyHistory.valid(code);
-        if (!valid.isEmpty()) prefs.edit().putString(KEY_BASE_CURRENCY, valid).apply();
-    }
-
     static String referenceQuote(String base, String source) {
         String b = CurrencyHistory.valid(base);
         String s = CurrencyHistory.valid(source);
@@ -84,8 +78,8 @@ final class LedgerCurrencyRates {
         BigDecimal basePerCny = PER_CNY.get(b);
         BigDecimal srcPerCny = PER_CNY.get(s);
         if (basePerCny == null || srcPerCny == null || basePerCny.signum() <= 0) return null;
-        int scale = srcPerCny.compareTo(BigDecimal.TEN) >= 0 ? 2 : 4;
-        return srcPerCny.divide(basePerCny, scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+        // Preserve significant digits when changing bases. A fixed scale can turn VND -> USD into zero.
+        return srcPerCny.divide(basePerCny, MathContext.DECIMAL64).stripTrailingZeros().toPlainString();
     }
 
     static Map<String, String> savedQuotes(SharedPreferences prefs, String tripId, String base) {
@@ -99,43 +93,16 @@ final class LedgerCurrencyRates {
             while (keys.hasNext()) {
                 String k = keys.next();
                 String v = obj.optString(k, "").trim();
-                if (!v.isEmpty()) map.put(k, v);
+                if (!k.equals(base) && k.equals(CurrencyHistory.valid(k)) && validRate(v)) map.put(k, v);
             }
         } catch (Exception ignored) {}
         return map;
     }
 
-    static void saveQuotes(SharedPreferences prefs, String tripId, String base, Map<String, String> quotes) {
-        if (prefs == null || tripId == null) return;
-        String b = CurrencyHistory.valid(base);
-        if (b.isEmpty()) return;
-        try {
-            JSONObject obj = new JSONObject();
-            for (Map.Entry<String, String> e : quotes.entrySet()) {
-                String k = CurrencyHistory.valid(e.getKey());
-                String v = e.getValue() == null ? "" : e.getValue().trim();
-                if (k.isEmpty() || v.isEmpty() || k.equals(b)) continue;
-                try {
-                    Money.exchangeRate(v);
-                    obj.put(k, v);
-                } catch (IllegalArgumentException ignored) {}
-            }
-            prefs.edit()
-                    .putString(KEY_BASE_CURRENCY, b)
-                    .putString(ratesKey(tripId, b), obj.toString())
-                    .apply();
-        } catch (Exception ignored) {}
-    }
-
-    static Config resolve(SharedPreferences prefs, String tripId, Collection<String> allCurrencies) {
-        String base = baseCurrency(prefs);
-        return resolve(prefs, tripId, base, allCurrencies);
-    }
-
-    static Config resolve(SharedPreferences prefs, String tripId, String baseCurrency, Collection<String> allCurrencies) {
-        String base = CurrencyHistory.valid(baseCurrency);
-        if (base.isEmpty()) base = DEFAULT_BASE;
-        Map<String, String> saved = savedQuotes(prefs, tripId, base);
+    static Config resolve(TripRates rates, Collection<String> allCurrencies) {
+        String base = rates.base;
+        Map<String, String> saved = rates.quotes;
+        boolean complete = true;
         Map<String, String> merged = new LinkedHashMap<>();
         boolean usedRef = false;
         if (allCurrencies != null) {
@@ -150,7 +117,7 @@ final class LedgerCurrencyRates {
                     if (ref != null) {
                         merged.put(code, ref);
                         usedRef = true;
-                    }
+                    } else complete = false;
                 }
             }
         }
@@ -160,7 +127,7 @@ final class LedgerCurrencyRates {
                 merged.put(e.getKey(), e.getValue());
             }
         }
-        CurrencyConversion conv = merged.isEmpty() ? null : new CurrencyConversion(base, merged);
+        CurrencyConversion conv = !complete || merged.isEmpty() ? null : new CurrencyConversion(base, merged);
         return new Config(base, merged, conv, usedRef);
     }
 
@@ -173,7 +140,7 @@ final class LedgerCurrencyRates {
         }
     }
 
-    private static String ratesKey(String tripId, String base) {
+    static String ratesKey(String tripId, String base) {
         return "rates:" + tripId + ":" + base;
     }
 }

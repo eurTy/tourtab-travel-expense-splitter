@@ -288,26 +288,24 @@ final class LedgerStyle {
         }, 2450);
     }
 
-    void sheet(Window window) {
-        glassWindow(window, true);
-    }
-
-    private void glassWindow(Window window, boolean bottomSheet) {
+    void glassWindow(Window window, View sheet) {
         GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{context.getColor(R.color.ledger_sheet), pageGlow});
         float radius = dp(SHEET_RADIUS);
-        if (bottomSheet) background.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        if (sheet != null) background.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
         else background.setCornerRadius(radius);
         background.setStroke(hairline(), context.getColor(R.color.ledger_glass_edge));
         background.setAlpha(night ? 219 : 222);
-        window.setBackgroundDrawable(background);
-        // Size the window itself so the blur and the visible rounded panel share the same edge.
-        if (!bottomSheet) {
+        if (sheet != null) {
+            // The sheet host includes the scrim. Its rounded surface moves with the panel.
+            sheet.setBackground(background);
+        } else {
+            window.setBackgroundDrawable(background);
             int width = Math.min(windowWidth() - dp(2 * PAGE_INSET), dp(FORM_MAX_WIDTH));
             window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(night ? 28 : 24));
         }
         window.setDimAmount(.20f);
-        if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(night ? 28 : 24));
         LedgerBlur.window(context, window, dp(12));
     }
 
@@ -675,7 +673,7 @@ final class LedgerStyle {
     }
 
     void alertActions(AlertDialog dialog, Action positive) {
-        glassWindow(dialog.getWindow(), false);
+        glassWindow(dialog.getWindow(), null);
         Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
         if (confirm != null) {

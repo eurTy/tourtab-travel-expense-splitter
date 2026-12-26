@@ -451,7 +451,8 @@ final class LedgerForms {
     }
 
     void showSettlement(LedgerStore.Trip trip, LedgerReview review) {
-        showSettlement(trip, review.settlementAmounts, review.financialConflict, null, null, null);
+        showSettlement(trip, review.settlementAmounts, review.financialConflict, null, null,
+                new ArrayList<>(review.cashTotal.keySet()), review.rates, null);
     }
 
     void showReportSettlement(TripStatistics statistics) {
@@ -461,23 +462,13 @@ final class LedgerForms {
     void showReportSettlement(TripStatistics statistics, BiConsumer<String, Map<String, String>> onConverted) {
         LedgerReport report = statistics.report;
         showSettlement(statistics.trip, report.settlement, report.financialConflict,
-                statistics.settlementShareScope(), onConverted, reportCurrencies(report));
-    }
-
-    private static List<String> reportCurrencies(LedgerReport report) {
-        List<String> codes = new ArrayList<>();
-        for (LedgerReport.Section section : report.sections) {
-            if (!"支出总计".equals(section.title)) continue;
-            for (LedgerReport.Entry entry : section.entries) {
-                for (LedgerReport.AmountColumn column : entry.amountColumns) codes.addAll(column.values.keySet());
-            }
-        }
-        return codes;
+                statistics.settlementShareScope(), onConverted, new ArrayList<>(TripReportView.collectCurrencies(report)),
+                statistics.rates, value -> statistics.rates = value);
     }
 
     private void showSettlement(LedgerStore.Trip trip, LedgerSettlement settlement, boolean financialConflict,
                                 List<String> shareScope, BiConsumer<String, Map<String, String>> onConverted,
-                                List<String> extraCurrencies) {
+                                List<String> extraCurrencies, TripRates initial, Consumer<TripRates> onRates) {
         LinearLayout form = form();
         form.setPaddingRelative(form.getPaddingStart(), 0, form.getPaddingEnd(), dp(LedgerStyle.ITEM_GAP));
         int available = Math.min(style.windowWidth(), dp(LedgerStyle.FORM_MAX_WIDTH))
@@ -493,8 +484,8 @@ final class LedgerForms {
         LinearLayout targetLine = new LinearLayout(activity);
         targetLine.setGravity(Gravity.CENTER_VERTICAL);
         targetLine.setBaselineAligned(false);
-        CurrencyInput currency = currencyInput(targetLine, trip.id, "全局原币",
-                LedgerCurrencyRates.baseCurrency(LedgerCurrencyRates.prefs(activity)), false, false);
+        CurrencyInput currency = currencyInput(targetLine, trip.id, "结算币种",
+                initial.base, false, false);
         currency.caption.setPaddingRelative(0, 0, dp(LedgerStyle.CONTROL_GAP), 0);
         currency.caption.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         targetLine.setGravity(Gravity.CENTER);
@@ -507,13 +498,46 @@ final class LedgerForms {
         targetSize.gravity = Gravity.CENTER_HORIZONTAL;
         fields.addView(targetLine, targetSize);
         SettlementSheet sheet = new SettlementSheet(activity, trip, form, fields, currency.field, style,
-                settlement, financialConflict, readExecutor, shareScope);
+                settlement, financialConflict, readExecutor, shareScope, initial);
         sheet.setOnConverted(onConverted);
         sheet.setExtraCurrencies(extraCurrencies);
-        currency.historyButton.setContentDescription("选择全局原币");
+        currency.historyButton.setContentDescription("选择结算币种");
         currency.historyButton.setOnClickListener(sheet::chooseTarget);
-        showSheet("汇率设置", null, form, "应用并计算", (dialog, confirm, cancel, error) -> sheet.calculate(error));
-        settlementSheet = shareScope == null ? sheet : null;
+        showSheet("汇率设置", null, form, "应用并计算", (dialog, confirm, cancel, error) -> {
+            if (!confirm.isEnabled()) return;
+            sheet.calculate(error, (base, quotes, expected, display) -> {
+                TripRates[] result = new TripRates[1];
+                confirm.setEnabled(false);
+                cancel.setEnabled(false);
+                dialog.setCancelable(false);
+                ledgerActions.submit(() -> result[0] = ledgerActions.saveRates(trip.id, expected, base, quotes), () -> {
+                    if (activity.isDestroyed()) return;
+                    if (onRates != null) onRates.accept(result[0]);
+                    if (activeForm == dialog) {
+                        confirm.setEnabled(true);
+                        cancel.setEnabled(true);
+                        dialog.setCancelable(true);
+                        display.accept(result[0]);
+                    }
+                    if (!result[0].id.equals(expected.id)) saved.accept(trip);
+                }, failure -> {
+                    if (activity.isDestroyed() || activeForm != dialog) return;
+                    confirm.setEnabled(true);
+                    cancel.setEnabled(true);
+                    dialog.setCancelable(true);
+                    editError(error, failure);
+                });
+            });
+        });
+        settlementSheet = sheet;
+    }
+
+    void invalidateReportSettlement(String tripId) {
+        if (settlementSheet != null && settlementSheet.tripId.equals(tripId)
+                && activeForm != null && activeForm.isShowing()) {
+            activeForm.dismiss();
+            LedgerStyle.notice(activity, "同伴更新了账本，请重新核对结算");
+        }
     }
 
     void updateSettlement(LedgerStore.Trip trip, LedgerReview review) {
@@ -523,7 +547,7 @@ final class LedgerForms {
     Dialog showSheet(String title, String subtitle, View form, String confirmLabel, SheetAction action) {
         dismissCurrencyMenu();
         LedgerKeyboard[] sheetKeyboard = new LedgerKeyboard[1];
-        Dialog dialog = new Dialog(activity) {
+        Dialog dialog = new Dialog(activity, R.style.LedgerSheetHost) {
             private final FormInput.TapAway tapAway = new FormInput.TapAway();
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -591,29 +615,12 @@ final class LedgerForms {
         confirmSize.setMarginStart(dp(LedgerStyle.CONTROL_GAP));
         controls.addView(confirm, confirmSize);
         confirm.setOnClickListener(view -> action.perform(dialog, confirm, cancel, error));
-        LedgerKeyboard keyboard = new LedgerKeyboard(activity, style, content, visible -> sheet.requestApplyInsets());
+        ScrollView pad = SheetViewport.padContainer(style, footer);
+        LedgerKeyboard keyboard = new LedgerKeyboard(activity, style, content, visible -> pad.scrollTo(0, 0));
         sheetKeyboard[0] = keyboard;
-        sheet.addView(keyboard, new LinearLayout.LayoutParams(-1, -2));
-        int baseBottom = footer.getPaddingBottom();
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            sheet.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets nav = insets.getInsets(
-                        android.view.WindowInsets.Type.navigationBars() | android.view.WindowInsets.Type.displayCutout());
-                boolean keyboardOpen = keyboard.getVisibility() == View.VISIBLE;
-                footer.setPadding(footer.getPaddingLeft(), footer.getPaddingTop(), footer.getPaddingRight(),
-                        keyboardOpen ? baseBottom : baseBottom + nav.bottom);
-                keyboard.setPadding(0, 0, 0, keyboardOpen ? nav.bottom : 0);
-                return insets;
-            });
-        }
-        dialog.setContentView(sheet);
+        pad.addView(keyboard, new ScrollView.LayoutParams(-1, -2));
+        sheet.addView(pad, new LinearLayout.LayoutParams(-1, -2));
         dialog.setCanceledOnTouchOutside(true);
-        Window window = dialog.getWindow();
-        style.sheet(window);
-        window.setWindowAnimations(R.style.LedgerSheetMotion);
-        window.setGravity(Gravity.BOTTOM);
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN |
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         activeForm = dialog;
         dialog.setOnDismissListener(ignored -> {
             if (activeForm == dialog) {
@@ -628,6 +635,8 @@ final class LedgerForms {
                 if (!cancel.isEnabled()) return false;
                 switch (event.getActionMasked()) {
                     case android.view.MotionEvent.ACTION_DOWN:
+                        sheet.animate().cancel();
+                        sheet.setTranslationY(0);
                         start = event.getRawY();
                         view.getParent().requestDisallowInterceptTouchEvent(true);
                         return true;
@@ -647,9 +656,7 @@ final class LedgerForms {
                 return true;
             }
         });
-        dialog.show();
-        int maximum = dp(LedgerStyle.FORM_MAX_WIDTH);
-        window.setLayout(style.windowWidth() > maximum ? maximum : -1, -2);
+        SheetViewport.show(dialog, style, sheet, cancel);
         content.requestFocus();
         return dialog;
     }

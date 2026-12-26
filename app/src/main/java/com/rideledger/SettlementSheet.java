@@ -43,6 +43,7 @@ final class SettlementSheet {
     private LedgerSettlement settlement;
     private TextView error;
     private String targetCode = "";
+    private TripRates savedRates;
     private BiConsumer<String, Map<String, String>> onConverted;
     private final Set<String> extraCurrencies = new LinkedHashSet<>();
 
@@ -58,7 +59,8 @@ final class SettlementSheet {
 
     SettlementSheet(Activity activity, LedgerStore.Trip trip, LinearLayout form, LinearLayout fields, EditText target,
                     LedgerStyle style, LedgerSettlement settlement, boolean financialConflict,
-                    Executor executor, List<String> shareScope) {
+                    Executor executor, List<String> shareScope, TripRates initial) {
+        savedRates = initial;
         tripId = trip.id;
         this.activity = activity;
         this.trip = trip;
@@ -116,7 +118,12 @@ final class SettlementSheet {
         });
     }
 
-    void calculate(TextView error) {
+    interface RateWriter {
+        void save(String currency, Map<String, String> rates, TripRates expected,
+                  java.util.function.Consumer<TripRates> display);
+    }
+
+    void calculate(TextView error, RateWriter writer) {
         this.error = error;
         clearResult();
         String currency;
@@ -127,9 +134,16 @@ final class SettlementSheet {
             debts = settlement.convert(currency, usedQuotes);
         }
         catch (IllegalArgumentException invalid) { showError(invalid.getMessage()); return; }
-        LedgerCurrencyRates.saveQuotes(LedgerCurrencyRates.prefs(activity), tripId, currency, usedQuotes);
-        if (onConverted != null) onConverted.accept(currency, new LinkedHashMap<>(usedQuotes));
+        LedgerSettlement calculated = settlement;
+        writer.save(currency, usedQuotes, savedRates, persisted -> {
+            savedRates = persisted;
+            if (onConverted != null) onConverted.accept(currency, new LinkedHashMap<>(usedQuotes));
+            if (calculated == settlement && currency.equals(targetCode) && usedQuotes.equals(quotes()))
+                displayResult(currency, usedQuotes, debts);
+        });
+    }
 
+    private void displayResult(String currency, Map<String, String> usedQuotes, List<LedgerSettlement.Debt> debts) {
         TextView title = style.heading("结算结果", LedgerStyle.LABEL);
         title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         result.addView(title, new LinearLayout.LayoutParams(-1, -2));
@@ -172,14 +186,15 @@ final class SettlementSheet {
         if (nextCode.isEmpty()) required.clear();
         if (nextCode.equals(targetCode) && required.equals(inputs.keySet())) return;
         Map<String, String> previous = nextCode.equals(targetCode) ? quotes()
-                : LedgerCurrencyRates.savedQuotes(LedgerCurrencyRates.prefs(activity), tripId, nextCode);
+                : nextCode.equals(savedRates.base) ? savedRates.quotes : java.util.Collections.emptyMap();
         targetCode = nextCode;
         rates.removeAllViews();
         inputs.clear();
         EditText prior = target;
         prior.setNextFocusForwardId(View.NO_ID);
         for (String source : required) {
-            String initial = previous.getOrDefault(source, "");
+            String initial = previous.getOrDefault(source, nextCode.equals(savedRates.base)
+                    ? savedRates.quotes.getOrDefault(source, "") : "");
             if (initial.isEmpty()) {
                 String ref = LedgerCurrencyRates.referenceQuote(targetCode, source);
                 if (ref != null) initial = ref;

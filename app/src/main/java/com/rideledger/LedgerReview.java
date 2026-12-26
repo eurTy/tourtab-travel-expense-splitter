@@ -6,6 +6,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -55,10 +56,13 @@ final class LedgerReview {
         }
     }
 
+    final TripRates rates;
     final String spending;
     final LedgerSettlement settlementAmounts;
     final List<LedgerSettlement.Debt> settlement;
     final boolean hasSpending, incomplete, financialConflict;
+    final Map<String, BigInteger> spentMinor;
+    final Map<ExpenseCategory, Map<String, BigInteger>> categoryTotals;
     final Map<String, BigInteger> cashTotal;
     final List<Balance> balances;
     final List<Row> records;
@@ -70,6 +74,7 @@ final class LedgerReview {
     }
 
     LedgerReview(LedgerStore.Trip trip, LedgerStore.Summary summary, List<LedgerReceipts.Entry> receipts) {
+        rates = summary.rates;
         hasSpending = !summary.spent.isEmpty();
         spending = hasSpending ? formatBalances(summary.spent) : "暂无支出";
         settlementAmounts = new LedgerSettlement(trip, summary);
@@ -99,6 +104,7 @@ final class LedgerReview {
             if (!receipt.digest.isEmpty()) byExpense.put(receipt.eventId, receipt);
         boolean includesReceipts = false, conflicts = false;
         int pendingImages = 0;
+        Map<ExpenseCategory, Map<String, BigInteger>> categories = new EnumMap<>(ExpenseCategory.class);
         SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
         for (LedgerStore.Event event : summary.visible) {
             boolean shared = "expense".equals(event.kind) && !"personal".equals(event.data.optString("mode"));
@@ -108,14 +114,30 @@ final class LedgerReview {
             LedgerReceipts.Entry receipt = byExpense.get(event.id);
             boolean pending = receipt != null && (!receipt.available || receipt.confirmed < trip.people() - 1);
             if (pending) pendingImages++;
-            recordRows.add(describe(trip, event, filter, clock, receipt, pending));
+            recordRows.add(describe(trip, event, filter, clock, receipt, pending, categories));
             includesReceipts |= receipt != null;
             conflicts |= !event.financialOptions.isEmpty();
         }
         records = Collections.unmodifiableList(recordRows);
+        Map<String, BigInteger> spent = new TreeMap<>();
+        for (Map<String, BigInteger> amounts : categories.values())
+            amounts.forEach((code, amount) -> spent.merge(code, amount, BigInteger::add));
+        spentMinor = Collections.unmodifiableMap(spent);
+        categories.replaceAll((category, amounts) -> Collections.unmodifiableMap(amounts));
+        categoryTotals = Collections.unmodifiableMap(categories);
         financialConflict = conflicts;
         hasReceipts = includesReceipts;
         pendingReceipts = pendingImages;
+    }
+
+    // Round once per category after adding the exact contributions in every original currency.
+    Map<ExpenseCategory, BigInteger> chartAmounts(String currency, CurrencyConversion conversion) {
+        Map<ExpenseCategory, BigInteger> values = new EnumMap<>(ExpenseCategory.class);
+        categoryTotals.forEach((category, amounts) -> {
+            Map<String, BigInteger> displayed = conversion == null ? amounts : conversion.convertColumn(amounts);
+            if (displayed.containsKey(currency)) values.put(category, displayed.get(currency));
+        });
+        return values;
     }
 
     private static String formatBalances(Map<String, Long> balances) {
@@ -128,11 +150,12 @@ final class LedgerReview {
     static Row withFields(LedgerStore.Trip trip, Row source, JSONObject fields) {
         LedgerStore.Event event = source.event;
         return describe(trip, new LedgerStore.Event(event.id, event.tripId, event.kind, event.at, fields, event.localRow),
-                source.filter, new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA), source.receipt, source.receiptPending);
+                source.filter, new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA), source.receipt, source.receiptPending, null);
     }
 
     private static Row describe(LedgerStore.Trip trip, LedgerStore.Event event, String filter, SimpleDateFormat clock,
-                                LedgerReceipts.Entry receipt, boolean receiptPending) {
+                                LedgerReceipts.Entry receipt, boolean receiptPending,
+                                Map<ExpenseCategory, Map<String, BigInteger>> categories) {
         JSONObject d = event.data;
         String time = clock.format(new Date(event.at));
         String note = d.optString("note", "");
@@ -149,6 +172,12 @@ final class LedgerReview {
                     String mode = d.optString("mode");
                     String code = d.getString("currency");
                     ExpensePayments payments = ExpensePayments.read(d);
+                    if (categories != null) {
+                        Map<String, BigInteger> amounts = categories.computeIfAbsent(
+                                ExpenseCategory.fromNote(note), ignored -> new TreeMap<>());
+                        payments.totalsByCurrency().forEach((currency, minor) ->
+                                amounts.merge(currency, BigInteger.valueOf(minor), BigInteger::add));
+                    }
                     type = expenseType(mode, payments.isMultiple());
                     amount = payments.isMultiCurrency() ? payments.formattedTotal() : Money.format(d.getLong("amount"), code);
                     if (payments.isMultiple()) {

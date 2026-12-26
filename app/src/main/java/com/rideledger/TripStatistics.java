@@ -9,15 +9,30 @@ import java.util.List;
 final class TripStatistics {
     final LedgerStore.Trip trip;
     final LedgerReport report;
+    TripRates rates; // Updated after a successful save in this report session.
     final boolean pending, canVerifyTeam, hasReceipts;
+    private final long lastRecordRow;
 
-    private TripStatistics(LedgerStore.Trip trip, LedgerReport report, boolean pending,
+    private TripStatistics(LedgerStore.Snapshot snapshot, boolean pending,
                            boolean canVerifyTeam, boolean hasReceipts) {
-        this.trip = trip;
-        this.report = report;
+        trip = snapshot.trip;
+        report = LedgerReport.from(snapshot);
+        rates = TripRates.current(snapshot.events);
+        // Local insertion order also catches older expenses, edits and policies arriving in the
+        // background. The current rates are tracked separately because this report can save them.
+        long row = 0;
+        for (LedgerStore.Event event : snapshot.events)
+            if (!TripRates.KIND.equals(event.kind)) row = Math.max(row, event.localRow);
+        lastRecordRow = row;
         this.pending = pending;
         this.canVerifyTeam = canVerifyTeam;
         this.hasReceipts = hasReceipts;
+    }
+
+    boolean sameSnapshot(TripStatistics other) {
+        return other != null && trip.id.equals(other.trip.id) && trip.seatNames.equals(other.trip.seatNames)
+                && lastRecordRow == other.lastRecordRow && rates.id.equals(other.rates.id)
+                && pending == other.pending && canVerifyTeam == other.canVerifyTeam && hasReceipts == other.hasReceipts;
     }
 
     List<String> settlementShareScope() {
@@ -46,6 +61,6 @@ final class TripStatistics {
             }
         }
         // Always render the complete local snapshot without waiting for every peer to finish syncing.
-        return new TripStatistics(trip, LedgerReport.from(snapshot), pending, canVerifyTeam, hasReceipts);
+        return new TripStatistics(snapshot, pending, canVerifyTeam, hasReceipts);
     }
 }
