@@ -1,5 +1,7 @@
 # 安卓回归测试
 
+0.2.22 旅伴与预支付补丁增加了[本人名称](android/SelfNameChecks.java)、[旅伴档案](android/CompanionProfileChecks.java)和[消费时间分摊](android/PrepaymentChecks.java)的回归检查。验证覆盖升级时，先用上一版成功加入旅行，再安装同签名新包。检查本人名称自动填入，勾选旅伴不替换本人，清空提交后输入框获得焦点，填写有效姓名后提示消失。
+
 0.2.22 的 [三台模拟器实测与验算](../docs/android-0.2.22/README.md) 包括离线记账、仅蓝牙互传、换机接管和逐笔分摊。回归时重点核对离队前后各笔 CSV、还款后的成员净额，以及新机收到照片前旧机的小票回执是否已失效。
 
 运行 `node tests/run-android-sync.mjs`，在指定 Android 模拟器中安装隔离测试包。覆盖组队登记、账目规则、双向 TCP 补传、断线与去重、删除传播、混合货币付款、备份恢复和界面流程。见 [0.2.19 发布验证](../docs/android-0.2.19/README.md#版本验证)。

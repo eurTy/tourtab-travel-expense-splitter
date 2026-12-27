@@ -142,8 +142,7 @@ final class PeerUiChecks {
                 require(originalCash.teamCash.get("m1").get("CNY") == -101L &&
                                 originalCash.teamCash.get("m2").get("USD") == -500L,
                         "review changed the original signed ledger amounts");
-                instrumentation.runOnMainSync(() -> {
-                    View review = activity.getWindow().getDecorView();
+                waitForText(instrumentation, activity, "2 笔", review -> {
                     require(text(review, "2 笔") != null, "synced record was not visible");
                     require(containsText(review, "上次核对") && text(review, "已同步") == null,
                             "review is missing the previous check time or still shows an unconditional sync claim");
@@ -593,17 +592,13 @@ final class PeerUiChecks {
                     require(field.getText().length() == 0, "previous note was automatically applied");
                     field.requestFocus();
                     field.performClick();
+                    FormInput.showSystemKeyboard(field);
                 });
-                instrumentation.waitForIdleSync();
+                waitForText(instrumentation, reopened, "补给 · " + note);
                 instrumentation.runOnMainSync(() -> {
                     String visible = "补给 · " + note;
-                    View popup = windowWithText(visible);
-                    require(popup != null, "reopened app did not show saved note");
-                    View row = text(popup, visible);
-                    while (!(row.getParent() instanceof android.widget.ListView)) row = (View) row.getParent();
-                    android.widget.ListView list = (android.widget.ListView) row.getParent();
-                    int position = list.getPositionForView(row);
-                    require(list.performItemClick(row, position, list.getItemIdAtPosition(position)), "note was not selectable");
+                    View row = text(reopened.getWindow().getDecorView(), visible);
+                    require(row != null && row.performClick(), "note was not selectable");
                     EditText field = labeledInput(reopened.getWindow().getDecorView(), "备注（可选）");
                     require(note.contentEquals(field.getText()) && field.getSelectionEnd() == note.length(),
                             "selecting a note did not fill the editable field");
@@ -725,7 +720,11 @@ final class PeerUiChecks {
                                 reportDebts.get(0).amounts.equals(java.util.Collections.singletonList("20.00 CNY")) &&
                                 pending.settlementShareScope().get(0).contains("待同步"),
                         "the settlement and share scope do not match the pending report");
-                instrumentation.runOnMainSync(() -> openTripReport(activity, trip.name));
+                instrumentation.runOnMainSync(() -> {
+                    openTripReport(activity, trip.name);
+                    // A synchronous redraw before the asynchronous report callback must not eat the tap.
+                    clickDraftPages(activity, "旅行");
+                });
                 waitForDialog(instrumentation, "旅行报告", dialog ->
                                 text(dialog, "调整汇率 ›") != null && text(dialog, "成员结算") != null,
                         "the report omitted its member rate action");
@@ -1715,10 +1714,26 @@ final class PeerUiChecks {
     }
 
     private static void waitForText(Instrumentation instrumentation, Activity activity, String label) {
+        waitForText(instrumentation, activity, label, null);
+    }
+
+    // Sync can replace the entire ListView between two UI tasks. Inspect the same
+    // attached view that satisfied the wait, after the new header has been laid out.
+    private static void waitForText(Instrumentation instrumentation, Activity activity, String label,
+                                    java.util.function.Consumer<View> inspect) {
         java.util.concurrent.atomic.AtomicBoolean visible = new java.util.concurrent.atomic.AtomicBoolean();
         long end = SystemClock.elapsedRealtime() + 5000;
         do {
-            instrumentation.runOnMainSync(() -> visible.set(text(activity.getWindow().getDecorView(), label) != null));
+            instrumentation.runOnMainSync(() -> {
+                View root = activity.getWindow().getDecorView();
+                TextView match = text(root, label);
+                if (match == null) return;
+                if (inspect != null) {
+                    if (!match.isShown() || !match.isLaidOut()) return;
+                    inspect.accept(root);
+                }
+                visible.set(true);
+            });
             if (visible.get()) return;
             SystemClock.sleep(40);
         } while (SystemClock.elapsedRealtime() < end);
@@ -1743,7 +1758,12 @@ final class PeerUiChecks {
                 require(text(root, "请填写旅行名称（最多 80 字）") != null, "validation did not appear inline");
                 requireNext(input(root, "旅行名称"), input(root, "本人名称"));
                 input(root, "旅行名称").setText("内联组队检查");
+                input(root, "本人名称").setText("　");
+                text(root, "生成邀请").performClick();
+                require(text(root, "请填写本人名称") != null && input(root, "本人名称").hasFocus(),
+                        "empty organizer name did not receive inline validation and focus");
                 input(root, "本人名称").setText("组织者甲");
+                require(text(root, "请填写本人名称") == null, "stale organizer error after correcting name");
                 require(text(root, "小队人数") != null && input(root, "HTTPS 中转地址（选填）") == null,
                         "the create page kept the old controls");
                 java.util.ArrayList<View> sliders = new java.util.ArrayList<>();
@@ -1769,12 +1789,19 @@ final class PeerUiChecks {
         long end = SystemClock.elapsedRealtime() + 2500;
         while (!page.isDestroyed() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50);
         require(setupTransport(page).nearby == null, "organizer kept listening after leaving setup");
+        require("组织者甲".equals(LedgerStore.application(context).lastSelfName()),
+                "successful team creation did not supply the next default");
     }
 
     static void runTeamJoin(Instrumentation instrumentation) throws Exception {
         Context context = instrumentation.getTargetContext();
         PeerProtocolChecks.Ctx organizer = new PeerProtocolChecks.Ctx(context);
         try (LedgerStore remote = new LedgerStore(organizer); LedgerStore local = new LedgerStore(context)) {
+            // Keep this check executable independently of runTeamSetup.
+            if (local.lastSelfName().isEmpty() || local.lastSelfName().equals("组织者乙"))
+                local.createOpenTeam("回填测试", "组织者甲", 1);
+            String previous = local.lastSelfName();
+            String conflict = remote.inviteCode(remote.createOpenTeam("同名测试", previous, 2));
             LedgerStore.Trip created = remote.createOpenTeam("同行测试", "组织者乙", 2);
             String code = remote.inviteCode(created);
             Activity page = instrumentation.startActivitySync(new Intent(context, TeamSetupActivity.class)
@@ -1793,14 +1820,20 @@ final class PeerUiChecks {
                     root.findViewsWithText(fields, "备用令牌", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
                     EditText token = (EditText) fields.stream().filter(view -> view instanceof EditText).findFirst().get();
                     require(token.getHint() == null && token.isShown(), "expanded token field should be visible and have no hint");
+                    token.setText(conflict);
+                    text(root, "读取令牌").performClick();
+                    require(input(root, "本人名称").length() == 0, "prefill collided with the organizer");
                     token.setText(code.substring(0, 3) + " \n" + code.substring(3));
                     text(root, "读取令牌").performClick();
                     require(text(root, "同行测试") != null && text(root, "组织者 · 组织者乙") != null,
                             "join details not shown inline");
+                    require(previous.contentEquals(input(root, "本人名称").getText()), "missing local name on join");
+                    input(root, "本人名称").setText("");
                     text(root, "确认加入").performClick();
-                    require(text(root, "请填写成员名称（最多 30 字）") != null, "missing empty name validation");
+                    require(text(root, "请填写本人名称") != null && input(root, "本人名称").hasFocus(),
+                            "missing empty name validation");
                     input(root, "本人名称").setText("组织者乙");
-                    require(text(root, "请填写成员名称（最多 30 字）") == null, "stale error after editing name");
+                    require(text(root, "请填写本人名称") == null, "stale error after editing name");
                     require(text(root, "名称与组织者重复") != null, "known name collision was not shown before submit");
                     input(root, "本人名称").setText("自由命名");
                     text(root, "确认加入").performClick();
@@ -1821,6 +1854,7 @@ final class PeerUiChecks {
                     catch (ReflectiveOperationException error) { throw new AssertionError(error); }
                     require(text(root, "重试连接").performClick(), "join retry was not available");
                 });
+                require(previous.equals(local.lastSelfName()), "an unconfirmed join replaced the default");
                 Team.Identity guest = Team.Identity.load(context);
                 JSONObject grant = remote.enroll(created, Team.Identity.load(organizer), guest.deviceId, guest.key, "", "自由命名");
                 local.acceptSeat(local.getTrip(created.id), grant, guest.deviceId, guest.key, grant.getString("member"));
@@ -1835,6 +1869,16 @@ final class PeerUiChecks {
                 while (!page.isFinishing() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100);
                 require(page.isFinishing(), "join page did not return after success");
             } finally { instrumentation.runOnMainSync(page::finish); instrumentation.waitForIdleSync(); }
+            Activity next = instrumentation.startActivitySync(new Intent(context, TeamSetupActivity.class)
+                    .putExtra(TeamSetupActivity.MODE, TeamSetupActivity.CREATE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try {
+                instrumentation.runOnMainSync(() -> {
+                    EditText self = input(next.getWindow().getDecorView(), "本人名称");
+                    require("自由命名".contentEquals(self.getText()), "new trip did not prefill the latest joined name");
+                    self.setText("未提交");
+                });
+            } finally { instrumentation.runOnMainSync(next::finish); instrumentation.waitForIdleSync(); }
+            require("自由命名".equals(local.lastSelfName()), "abandoned form changed the default");
         } finally { organizer.cleanup(); }
     }
 

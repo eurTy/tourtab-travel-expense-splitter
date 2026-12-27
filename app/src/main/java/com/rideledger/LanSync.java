@@ -268,7 +268,9 @@ final class LanSync {
         final int epoch = generation;
         try {
             NsdServiceInfo info = new NsdServiceInfo();
-            info.setServiceName("RideLedger-" + deviceId.substring(0, 8)); info.setServiceType(serviceType()); info.setPort(server.getLocalPort());
+            info.setServiceName(context.getString(R.string.tourtab_brand) + "-" + deviceId.substring(0, 8));
+            info.setServiceType(serviceType());
+            info.setPort(server.getLocalPort());
             info.setAttribute("p", "2"); info.setAttribute("id", deviceId);
             registration = new NsdManager.RegistrationListener() {
                 @Override public void onServiceRegistered(NsdServiceInfo service) {

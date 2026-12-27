@@ -36,6 +36,12 @@ final class LedgerCsv {
         }
         LedgerStore.Summary summary = snapshot.totals();
         List<LedgerStore.Event> records = summary.visible;
+        // Append only when needed so existing ledger exports retain the same column positions.
+        boolean timed = records.stream().anyMatch(ExpenseTime::tagged);
+        if (timed) {
+            header.add("消费时间");
+            header.add("消费时区");
+        }
         records.sort(Comparator.comparingLong((LedgerStore.Event event) -> event.at)
                 .thenComparing(event -> event.id).reversed());
         SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
@@ -43,7 +49,14 @@ final class LedgerCsv {
         writer.write('\ufeff');
         writeRow(writer, header);
         for (LedgerStore.Event event : records) {
-            writeRow(writer, cells(event, trip, summary, members, clock, receipts.get(event.id)));
+            List<String> row = cells(event, trip, summary, members, clock, receipts.get(event.id));
+            if (timed) {
+                boolean expense = "expense".equals(event.kind);
+                String zone = ExpenseTime.zone(event.data);
+                row.add(expense ? ExpenseTime.format(ExpenseTime.at(event), zone) : "");
+                row.add(expense ? safeText(zone.isEmpty() ? clock.getTimeZone().getID() : zone) : "");
+            }
+            writeRow(writer, row);
         }
     }
 

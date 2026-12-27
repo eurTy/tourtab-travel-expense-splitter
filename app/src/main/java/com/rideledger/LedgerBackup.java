@@ -26,6 +26,9 @@ import java.util.zip.ZipOutputStream;
 
 /** Portable archive of one ledger snapshot, independent of device enrollment. */
 final class LedgerBackup {
+    private static final String FORMAT = "ride-ledger-backup";
+    // Earlier clients ignore the version number, but reject unrecognized formats.
+    private static final String TIMED_FORMAT = "ride-ledger-backup-timed";
     private static final int MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 
@@ -107,7 +110,8 @@ final class LedgerBackup {
             String member = trip.member(i);
             members.put(member, trip.nameOf(member));
         }
-        JSONObject header = new JSONObject().put("format", "ride-ledger-backup").put("version", 1)
+        boolean timed = snapshot.events.stream().anyMatch(ExpenseTime::tagged);
+        JSONObject header = new JSONObject().put("format", timed ? TIMED_FORMAT : FORMAT).put("version", 1)
                 .put("tripId", trip.id).put("tripName", trip.name).put("members", members)
                 .put("localMember", trip.localPerson).put("operations", snapshot.events.size());
         BufferedOutputStream stream = new BufferedOutputStream(destination);
@@ -141,7 +145,8 @@ final class LedgerBackup {
         }
 
         JSONObject header = new JSONObject(lines.get(0));
-        if (!"ride-ledger-backup".equals(header.optString("format"))) {
+        String format = header.optString("format");
+        if (!FORMAT.equals(format) && !TIMED_FORMAT.equals(format)) {
             throw new IllegalArgumentException("不支持的备份文件格式");
         }
         String tripId = header.getString("tripId");

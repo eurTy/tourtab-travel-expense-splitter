@@ -24,6 +24,7 @@ final class LedgerRules {
     static boolean validEvent(Trip trip, Event event) {
         try {
             JSONObject d = event.data;
+            if (!ExpenseTime.valid(event.kind, d)) return false;
             switch (event.kind) {
                 case "opening": case "topup":
                     return trip.indexOf(d.getString("person")) >= 0 && currency(d.getString("currency")) && validAmount(trip, d, "amount");

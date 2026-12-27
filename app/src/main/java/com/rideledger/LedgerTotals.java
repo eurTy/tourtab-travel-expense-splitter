@@ -59,7 +59,12 @@ final class LedgerTotals {
 
         boolean participates(Event expense) {
             return inRange(expense, mode, effectiveAt, firstId) && !excluded.contains(expense.id)
-                    && !pausedAt(expense.at);
+                    && !pausedAt(ExpenseTime.at(expense));
+        }
+
+        // Seat availability has no expense ID. Individual exclusions only affect their own bills.
+        boolean activeAt(long time) {
+            return ("all_history".equals(mode) || time >= effectiveAt) && !pausedAt(time);
         }
 
         boolean paused() { return pauses.size() % 2 == 1; }
@@ -81,8 +86,9 @@ final class LedgerTotals {
         }
 
         static boolean inRange(Event expense, String mode, long effectiveAt, String firstId) {
-            return "all_history".equals(mode) || expense.at > effectiveAt
-                    || (expense.at == effectiveAt && expense.id.compareTo(firstId) >= 0);
+            long at = ExpenseTime.at(expense);
+            return "all_history".equals(mode) || at > effectiveAt
+                    || (at == effectiveAt && expense.id.compareTo(firstId) >= 0);
         }
     }
 

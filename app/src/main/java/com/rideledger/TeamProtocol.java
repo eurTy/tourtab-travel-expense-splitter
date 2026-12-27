@@ -119,6 +119,7 @@ final class TeamProtocol {
         JSONObject decision = read(wire, session, "admission");
         applyAllocation(decision);
         if (decision.has("reason")) throw Admission.reported(decision.optString("reasonCode"), decision.getString("reason"));
+        requireDateSupport(store, trip.id, remote.expenseTime);
         if (!store.teamReady(trip)) {
             JSONObject grant = decision.getJSONObject("grant");
             store.acceptSeat(trip, grant, local.deviceId, local.key, grant.getString("member"));
@@ -128,7 +129,7 @@ final class TeamProtocol {
         if (store.acceptRoster(trip, decision.optJSONArray("roster"))) enrolled.run();
         guardSession(wire, remote);
         PeerProtocol.Result result = remote.journalCursor
-                ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(true)
+                ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(true, remote.expenseTime)
                 : new PeerProtocol(store, local.deviceId, listener, trip, remote.device, session.secret).exchange(wire, true);
         result.callbackPort = remote.callbackPort;
         exchangeReceipts(wire, session, remote, result, true);
@@ -162,6 +163,7 @@ final class TeamProtocol {
         JSONObject grant = remote.grant;
         try {
             applyAllocation(offer);
+            requireDateSupport(store, trip.id, remote.expenseTime);
             if (grant == null) {
                 if (!trip.team.issuer.equals(local.deviceId)) throw new Admission("首次登记需与建队设备连通");
                 grant = store.enroll(trip, local, remote.device, remote.key, remote.member, remote.name);
@@ -180,11 +182,15 @@ final class TeamProtocol {
         guardSession(wire, remote);
         write(wire, session, decision);
         PeerProtocol.Result result = remote.journalCursor
-                ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(false)
+                ? new JournalSync(store, trip, session.secret, remote.device, wire, listener).exchange(false, remote.expenseTime)
                 : new PeerProtocol(store, local.deviceId, listener, trip, remote.device, session.secret).accept(wire);
         result.callbackPort = remote.callbackPort;
         exchangeReceipts(wire, session, remote, result, false);
         return result;
+    }
+
+    static void requireDateSupport(LedgerStore store, String tripId, boolean supported) throws Admission {
+        if (!supported && store.hasConsumptionTime(tripId)) throw new Admission("预付账目需双方更新应用");
     }
 
     private void applyAllocation(JSONObject message) throws Exception {
@@ -227,7 +233,7 @@ final class TeamProtocol {
                 .put("nonce", UUID.randomUUID().toString()).put("device", local.deviceId)
                 .put("key", local.key).put("member", member)
                 .put("ephemeral", Team.encode(keys.getPublic().getEncoded()))
-                .put("grant", grant).put("journalCursor", 1).put("receipts", receiptPhotos ? 2 : 1);
+                .put("grant", grant).put("journalCursor", 1).put("expenseTime", 1).put("receipts", receiptPhotos ? 2 : 1);
         if (listenerPort > 0) hello.put("callbackPort", listenerPort);
         if (trip.team.openSeats && grant == null) hello.put("name", trip.joinName);
         if (grant != null && "offer".equals(kind)) attachRoster(hello);
@@ -253,7 +259,7 @@ final class TeamProtocol {
         final String device, key, member, ephemeral, name;
         final JSONObject grant;
         final int callbackPort, receipts;
-        final boolean journalCursor;
+        final boolean journalCursor, expenseTime;
         Remote(JSONObject message) throws Exception {
             device = message.getString("device");
             key = message.getString("key");
@@ -263,6 +269,7 @@ final class TeamProtocol {
             grant = message.optJSONObject("grant");
             callbackPort = message.optInt("callbackPort");
             journalCursor = message.optInt("journalCursor") == 1;
+            expenseTime = message.optInt("expenseTime") == 1;
             int receiptCapability = message.optInt("receipts");
             receipts = receiptCapability == 1 || receiptCapability == 2 ? receiptCapability : 0;
         }

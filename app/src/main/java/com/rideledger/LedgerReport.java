@@ -21,6 +21,7 @@ import java.util.TreeMap;
 
 /** Aggregates a ledger snapshot for statistics and formats the full travel log export. */
 final class LedgerReport {
+    static final String PROJECTED_NOTE = "预计结算 · 预付款按消费时的参与成员平摊";
     static final class Entry {
         final String label, value;
         final List<AmountColumn> amountColumns;
@@ -76,7 +77,7 @@ final class LedgerReport {
     final List<Section> sections;
     final List<LedgerReview.Row> records;
     final LedgerSettlement settlement;
-    final boolean financialConflict;
+    final boolean financialConflict, projected;
     final int memberCount, currencyCount;
     final Map<String, BigInteger> spentMinor;
     final Map<String, LedgerTotals.MemberPolicy> memberPolicies;
@@ -92,6 +93,7 @@ final class LedgerReport {
         this.generatedAt = generatedAt;
         this.sections = Collections.unmodifiableList(sections);
         this.records = Collections.unmodifiableList(records);
+        this.projected = LedgerReview.projected(records);
         this.settlement = settlement;
         this.financialConflict = financialConflict;
         this.memberCount = memberCount;
@@ -106,7 +108,7 @@ final class LedgerReport {
         LedgerStore.Summary summary = snapshot.totals();
         LedgerReview review = new LedgerReview(trip, summary, snapshot.receipts);
         List<LedgerReview.Row> records = new ArrayList<>(review.records);
-        records.sort(Comparator.comparingLong((LedgerReview.Row row) -> row.event.at)
+        records.sort(Comparator.comparingLong((LedgerReview.Row row) -> ExpenseTime.at(row.event))
                 .thenComparing(row -> row.id).reversed());
 
         int spendingCount = 0;
@@ -270,7 +272,13 @@ final class LedgerReport {
 
         String period = "暂无账目";
         if (!records.isEmpty()) {
-            String first = day(records.get(records.size() - 1)), last = day(records.get(0));
+            // Local consumption dates need not be monotonic across different time zones.
+            String first = day(records.get(0)), last = first;
+            for (LedgerReview.Row row : records) {
+                String date = day(row);
+                if (date.compareTo(first) < 0) first = date;
+                if (date.compareTo(last) > 0) last = date;
+            }
             period = first.equals(last) ? first : first + " 至 " + last;
         }
         java.util.Set<String> currencySet = new java.util.TreeSet<>(review.spentMinor.keySet());
@@ -318,7 +326,11 @@ final class LedgerReport {
                 row.note, "还款 " + amount + "  " + people, row.receipt, row.receiptPending);
     }
 
-    private static String day(LedgerReview.Row row) { return row.time.substring(0, row.time.indexOf(' ')); }
+    private static String day(LedgerReview.Row row) {
+        String time = ExpenseTime.tagged(row.event)
+                ? ExpenseTime.format(ExpenseTime.at(row.event), ExpenseTime.zone(row.event.data)) : row.time;
+        return time.substring(0, time.indexOf(' '));
+    }
 
     private static <K> void add(Map<K, Amounts> map, K key, String code, long amount) {
         map.computeIfAbsent(key, ignored -> new Amounts()).add(code, amount);
@@ -398,7 +410,13 @@ final class LedgerReport {
 
     static List<Entry> recordDetails(LedgerReview.Row row) {
         List<Entry> details = new ArrayList<>();
-        details.add(new Entry("时间", row.time));
+        if (ExpenseTime.tagged(row.event)) {
+            String zone = ExpenseTime.zone(row.event.data);
+            details.add(new Entry("消费时间", ExpenseTime.format(ExpenseTime.at(row.event), zone) + " " + zone));
+            details.add(new Entry("付款时间", row.time));
+        } else {
+            details.add(new Entry("时间", row.time));
+        }
         if (!row.people.isEmpty()) details.add(new Entry("成员", row.people));
         if (!row.split.isEmpty()) details.add(new Entry("分摊", row.split));
         String note = row.note;
@@ -422,6 +440,7 @@ final class LedgerReport {
         if (!members.isEmpty()) writeEntry(writer, new Entry("成员", members));
         writeEntry(writer, new Entry("账目日期", period));
         writeEntry(writer, new Entry("生成时间", generatedAt));
+        if (projected) writeEntry(writer, new Entry("结算说明", PROJECTED_NOTE));
         for (Section section : sections) {
             writer.newLine();
             writer.write(section.title);

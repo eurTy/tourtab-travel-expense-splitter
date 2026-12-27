@@ -24,6 +24,7 @@ final class SelectionTrack extends LinearLayout {
     private final Drawable highlight;
     private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final ShapeTouch shape = new ShapeTouch();
     private final int slop;
     private int selectedIndex = -1;
     private int highlighted = -1;
@@ -44,6 +45,7 @@ final class SelectionTrack extends LinearLayout {
         super(context);
         this.highlight = highlight;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        setClipToOutline(true);
         setOrientation(HORIZONTAL);
         setBaselineAligned(false);
     }
@@ -132,12 +134,17 @@ final class SelectionTrack extends LinearLayout {
     /** Hand the thumb to the track before HorizontalScrollView can consume the first move.
      * A swipe elsewhere on an overflowing row still scrolls the list of choices. */
     static class Viewport extends HorizontalScrollView {
+        private final ShapeTouch shape = new ShapeTouch();
         private boolean delegate;
 
         Viewport(Context context) { super(context); }
 
-        @Override public boolean dispatchTouchEvent(MotionEvent event) {
-            // Route downs on the rounded outer inset to the nearest edge of the child.
+        @Override public final boolean dispatchTouchEvent(MotionEvent event) {
+            return shape.reject(this, event) || dispatchTrackTouch(event);
+        }
+
+        boolean dispatchTrackTouch(MotionEvent event) {
+            // Only the painted rim may extend a tab, never the four transparent corners.
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getChildCount() == 1) {
                 View track = getChildAt(0);
                 float x = Math.max(track.getLeft(), Math.min(event.getX() + getScrollX(), track.getRight() - 1)) - getScrollX();
@@ -156,7 +163,8 @@ final class SelectionTrack extends LinearLayout {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 SelectionTrack track = (SelectionTrack) getChildAt(0);
                 delegate = track != null && (track.fitsViewport() ||
-                        track.grabThumb(event.getX() + getScrollX() - track.getLeft()));
+                        track.grabThumb(event.getX() + getScrollX() - track.getLeft(),
+                                event.getY() - track.getTop()));
             }
             return !delegate && super.onInterceptTouchEvent(event);
         }
@@ -170,23 +178,31 @@ final class SelectionTrack extends LinearLayout {
 
     // On a rapid re-grab during snap-back, the committed tab and the animated
     // thumb are both valid targets, even inside an overflowing viewport.
-    private boolean grabThumb(float x) {
-        if (hitThumb(x)) return true;
+    private boolean grabThumb(float x, float y) {
+        if (hitThumb(x, y)) return true;
         View selected = getChildAt(selectedIndex);
         if (selected == null || motion == null || !motion.isRunning()
-                || x < selected.getLeft() - dp(4) || x > selected.getRight() + dp(4)) return false;
+                || !overTab(selected.getLeft(), selected.getRight(), x, y)) return false;
         motion.end();
         return true;
     }
 
-    private boolean hitThumb(float x) {
+    private boolean hitThumb(float x, float y) {
         if (selectedIndex < 0 || selectedIndex >= getChildCount()) return false;
         int start = Math.max(0, Math.min((int) position, getChildCount() - 1));
         View a = getChildAt(start), b = getChildAt(Math.min(start + 1, getChildCount() - 1));
         float fraction = position - start;
         float left = a.getLeft() + fraction * (b.getLeft() - a.getLeft());
         float right = a.getRight() + fraction * (b.getRight() - a.getRight());
-        return x >= left - dp(4) && x <= right + dp(4);
+        return overTab(left, right, x, y);
+    }
+
+    private boolean overTab(float left, float right, float x, float y) {
+        // Include the track's inner rim at the ends, but not the adjacent tab's area.
+        if (left <= getPaddingLeft()) left = 0;
+        if (right >= getWidth() - getPaddingRight()) right = getWidth();
+        float radius = underlineHeight > 0 ? 0 : getHeight() * .5f;
+        return ShapeTouch.inside(right - left, getHeight(), radius, x - left, y);
     }
 
     private float center(int i) {
@@ -195,11 +211,12 @@ final class SelectionTrack extends LinearLayout {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (shape.reject(this, event)) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             downX = event.getX();
             downY = event.getY();
-            startedOnThumb = grabThumb(downX);
+            startedOnThumb = grabThumb(downX, downY);
             tracking = getOrientation() == HORIZONTAL && getChildCount() > 1 && selectedIndex >= 0
                     && isEnabled() && (startedOnThumb || fitsViewport());
             if (tracking) {

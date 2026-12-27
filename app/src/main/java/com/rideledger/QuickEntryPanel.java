@@ -200,7 +200,6 @@ final class QuickEntryPanel extends LinearLayout {
         payerRow.setOrientation(HORIZONTAL);
         payerRow.setGravity(Gravity.CENTER_VERTICAL);
         payerRow.setBaselineAligned(false);
-        payerRow.setPadding(0, dp(2), 0, dp(2));
         paymentCaption = style.text("付款人", LedgerStyle.LABEL, style.muted);
         paymentCaption.setIncludeFontPadding(false);
         payerRow.addView(paymentCaption, new LayoutParams(-2, -2));
@@ -208,9 +207,8 @@ final class QuickEntryPanel extends LinearLayout {
         payerBadge.setTypeface(LedgerStyle.MEDIUM);
         payerBadge.setIncludeFontPadding(false);
         payerBadge.setGravity(Gravity.CENTER_VERTICAL);
-        payerBadge.setMinHeight(dp(44));
-        payerBadge.setBackground(new android.graphics.drawable.InsetDrawable(
-                style.ripple(style.glass(LedgerStyle.PILL_RADIUS), LedgerStyle.PILL_RADIUS), 0, dp(5), 0, dp(5)));
+        payerBadge.setMinHeight(dp(LedgerStyle.CONTROL_HEIGHT));
+        payerBadge.setBackground(style.compactPill(style.glass(LedgerStyle.PILL_RADIUS)));
         payerBadge.setPaddingRelative(dp(13), dp(7), dp(11), dp(7));
         payerBadge.setFocusable(true);
         payerBadge.setClickable(true);
@@ -282,6 +280,8 @@ final class QuickEntryPanel extends LinearLayout {
         note = forms.expenseNote(entryCard, trip.id, state == null ? "" : state.getString("note", ""), false);
         note.hideCategoryMenu();
         attachment = receipts.besideNote(note.input, trip, null, null);
+        forms.bindExpenseTime(note, trip, state == null ? 0L : state.getLong("consumptionAt"),
+                state == null ? "" : state.getString("consumptionZone", ""));
         style.noteRow((View) attachment.getParent());
         categoryChips = new LinearLayout(activity);
         categoryChips.setOrientation(HORIZONTAL);
@@ -293,8 +293,8 @@ final class QuickEntryPanel extends LinearLayout {
             chip.setGravity(Gravity.CENTER);
             chip.setIncludeFontPadding(false);
             chip.setSingleLine(true);
-            // setSingleLine resets minimum height. Keep a full touch target around the pill.
-            chip.setMinHeight(dp(48));
+            chip.setMinHeight(dp(LedgerStyle.CONTROL_HEIGHT));
+            chip.setMinWidth(dp(44));
             chip.setCompoundDrawablesRelativeWithIntrinsicBounds(choice.iconRes, 0, 0, 0);
             chip.setCompoundDrawablePadding(dp(5));
             chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(
@@ -304,8 +304,7 @@ final class QuickEntryPanel extends LinearLayout {
             android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
             faces.addState(new int[]{android.R.attr.state_selected}, selected);
             faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
-            chip.setBackground(new android.graphics.drawable.InsetDrawable(
-                    style.ripple(faces, LedgerStyle.PILL_RADIUS), 0, dp(6), 0, dp(6)));
+            chip.setBackground(style.compactPill(faces));
             chip.setPadding(dp(11), dp(4), dp(11), dp(4));
             chip.setFocusable(true);
             LedgerStyle.pressFeedback(chip);
@@ -324,6 +323,7 @@ final class QuickEntryPanel extends LinearLayout {
         categoryScroll.setOverScrollMode(OVER_SCROLL_NEVER);
         categoryScroll.addView(categoryChips, new HorizontalScrollView.LayoutParams(-2, -2));
         entryCard.addView(categoryScroll, fullWidth(LedgerStyle.ITEM_GAP));
+        note.showWithSuggestions(categoryScroll);
         note.setOnCategoryChanged(this::updateCategoryChips);
         updateCategoryChips();
         FormInput.next(amount, currency);
@@ -366,6 +366,8 @@ final class QuickEntryPanel extends LinearLayout {
                 if (actualPayments != null && !actualPayments.isMultiCurrency() && !code.equals(paymentCurrency))
                     throw new IllegalArgumentException("币种已变更，请确认多人付款");
                 String draft = receipts.draft(current.id);
+                long when = note.consumptionAt();
+                String zone = note.consumptionZone();
                 Bundle submittedForm = snapshot();
                 drafts.beginSave(current.id, submittedForm);
                 showSubmitting.accept(true);
@@ -373,7 +375,7 @@ final class QuickEntryPanel extends LinearLayout {
                 ledgerActions.submit(() -> {
                     ReceiptImage image = receipts.draftImage(draft);
                     LedgerStore.Event event = ledgerActions.addExpense(current, who, code, rawAmount,
-                            personalMode, split, actualPayments, rawNote, image);
+                            personalMode, split, actualPayments, rawNote, image, when, zone);
                     String summary = actualPayments != null && actualPayments.isMultiCurrency()
                             ? "多币种支出" : Money.format(event.data.optLong("amount"), event.data.optString("currency"));
                     saved[0] = new QuickEntryDrafts.LastSaved(current.id, event.id, summary, submittedForm, image);
@@ -472,7 +474,6 @@ final class QuickEntryPanel extends LinearLayout {
         amount.setMinimumHeight(dp(between(48, 72)));
         currency.setTextSize(17);
         payerBadge.setTextSize(between(15, 17));
-        payerRow.setMinimumHeight(dp(44));
         int segmentSp = between(13, 15);
         for (int i = 0; i < splitTrack.getChildCount(); i++) {
             TextView option = (TextView) splitTrack.getChildAt(i);
@@ -688,12 +689,14 @@ final class QuickEntryPanel extends LinearLayout {
         String rawAmount = amount.getText().toString(), rawNote = note.value();
         String rawCurrency = currency.getText().toString();
         String member = payerId;
-        if (rawAmount.isEmpty() && rawNote.isEmpty() && rawCurrency.equals(defaultCurrency) &&
+        if (note.consumptionAt() == 0 && rawAmount.isEmpty() && rawNote.isEmpty() && rawCurrency.equals(defaultCurrency) &&
                 member.equals(defaultPayer) && personal == defaultPersonal && custom == null && payments == null) return null;
         Bundle state = new Bundle();
         state.putString("amount", rawAmount);
         state.putString("currency", rawCurrency);
         state.putString("note", rawNote);
+        state.putLong("consumptionAt", note.consumptionAt());
+        state.putString("consumptionZone", note.consumptionZone());
         state.putString("payer", member);
         state.putBoolean("personal", personal);
         if (custom != null) {

@@ -70,6 +70,8 @@ final class ReviewPanel extends ListView {
     private final LedgerCurrencyRates.Config rateConfig;
     private String spendingCurrency = "";
     private final TextView count;
+    private TextView summaryMeta;
+    private final Runnable consumptionTick = this::updateConsumptionLabels;
     private final TextView pullIndicator;
     final TextView syncStatus;
     private final Button syncDetailsButton;
@@ -125,10 +127,9 @@ final class ReviewPanel extends ListView {
         header.addView(style.tripTitleRow(tripName, connection),
                 new LinearLayout.LayoutParams(-1, -2));
         if (model.incomplete) text(header, "金额超限，合计不完整", LedgerStyle.LABEL, style.warning);
-        TextView summaryMeta = null;
         if (model.hasSpending) {
             summaryMeta = style.text(model.records.size() + " 笔"
-                    + (model.settlement.isEmpty() ? " · 已结清" : " · " + model.settlement.size() + " 笔待结算"),
+                    + model.settlementSummary(),
                     12, style.muted);
             summaryMeta.setTypeface(LedgerStyle.MEDIUM);
             summaryMeta.setIncludeFontPadding(false);
@@ -185,6 +186,32 @@ final class ReviewPanel extends ListView {
         selectFilter(initialFilter);
         addHeaderView(header, null, false);
         setAdapter(new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1));
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        updateConsumptionLabels();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(consumptionTick);
+        super.onDetachedFromWindow();
+    }
+
+    // Crossing the consumption boundary only changes presentation. Never post a second expense.
+    private void updateConsumptionLabels() {
+        long now = System.currentTimeMillis(), next = Long.MAX_VALUE;
+        for (LedgerReview.Row row : model.records) {
+            if (!row.consumption.isEmpty() && ExpenseTime.at(row.event) > now)
+                next = Math.min(next, ExpenseTime.at(row.event));
+        }
+        if (summaryMeta != null) summaryMeta.setText(model.records.size() + " 笔" + model.settlementSummary());
+        for (int i = 0; i < preview.getChildCount() && i < filtered.size(); i++) {
+            if (preview.getChildAt(i) instanceof RecordCard)
+                ((RecordCard) preview.getChildAt(i)).time.setText(filtered.get(i).displayTime());
+        }
+        if (records != null) records.adapterChanged();
+        if (next != Long.MAX_VALUE) postDelayed(consumptionTick, next - now);
     }
 
     private static List<String> cashCurrencies(LedgerReview model) {
@@ -705,6 +732,7 @@ final class ReviewPanel extends ListView {
             syncPill.setSingleLine(true);
             syncPill.setFocusable(true);
             syncPill.setContentDescription("查看同步详情");
+            LedgerStyle.pressFeedback(syncPill);
             syncPill.setVisibility(GONE);
             syncPill.setOnClickListener(v -> {
                 LedgerStyle.hapticTick(v);
@@ -712,7 +740,7 @@ final class ReviewPanel extends ListView {
             });
             if (lastTrip != null && lastSyncState != null) updateSync(lastTrip, lastSyncState);
 
-            LinearLayout searchRow = new LinearLayout(getContext());
+            LinearLayout searchRow = new ShapeTouch.Row(getContext());
             searchRow.setOrientation(HORIZONTAL);
             searchRow.setGravity(Gravity.CENTER_VERTICAL);
             searchRow.setBackground(style.glass(LedgerStyle.PILL_RADIUS));
@@ -733,6 +761,7 @@ final class ReviewPanel extends ListView {
             clearSearch.setGravity(Gravity.CENTER);
             clearSearch.setContentDescription("清空搜索");
             clearSearch.setBackground(style.ripple(null, LedgerStyle.CONTROL_RADIUS));
+            LedgerStyle.pressFeedback(clearSearch);
             clearSearch.setVisibility(GONE);
             int clearTarget = dp(LedgerStyle.CONTROL_HEIGHT);
             searchRow.addView(clearSearch, new LinearLayout.LayoutParams(clearTarget, clearTarget));
@@ -1079,7 +1108,7 @@ final class ReviewPanel extends ListView {
         card.categoryIcon.setImageResource(iconRes);
         card.categoryIcon.setColorFilter(LedgerCharts.recordColor(getContext(), record.filter, category));
         card.type.setText(record.type + (category == ExpenseCategory.OTHER ? "" : " · " + category.label));
-        card.time.setText(record.time);
+        card.time.setText(record.displayTime());
         String amount = record.amount.replace(" + ", "\n+ ");
         if (!record.received.isEmpty()) amount += "\n→ " + record.received;
         card.money.setText(style.styledMoney(amount.replace(' ', '\u00a0'), .84f, .7f));

@@ -207,11 +207,14 @@ final class LedgerStyle {
         }
     }
 
-    /** Keep the visual capsule slim without shrinking its Android touch target. */
+    /** A 44dp pill on a 48dp line. Account for rounding on fractional screen densities. */
+    Drawable compactPill(Drawable face) {
+        int gap = dp(CONTROL_HEIGHT) - dp(44);
+        return new android.graphics.drawable.InsetDrawable(ripple(face, PILL_RADIUS), 0, gap / 2, 0, gap - gap / 2);
+    }
+
     void floatingAction(Button button) {
-        int inset = dp(6);
-        Drawable face = ripple(new LedgerGlass(context, dp(PILL_RADIUS), true), PILL_RADIUS);
-        button.setBackground(new android.graphics.drawable.InsetDrawable(face, 0, inset, 0, inset));
+        button.setBackground(compactPill(new LedgerGlass(context, dp(PILL_RADIUS), true)));
         button.setPaddingRelative(dp(14), dp(10), dp(11), dp(10));
         button.setMinHeight(dp(CONTROL_HEIGHT));
         button.setMinimumHeight(dp(CONTROL_HEIGHT));
@@ -303,8 +306,10 @@ final class LedgerStyle {
         if (sheet != null) {
             // The sheet host includes the scrim. Its rounded surface moves with the panel.
             sheet.setBackground(background);
+            ShapeTouch.clipTopCorners(sheet, radius);
         } else {
             window.setBackgroundDrawable(background);
+            window.getDecorView().setClipToOutline(true);
             int width = Math.min(windowWidth() - dp(2 * PAGE_INSET), dp(FORM_MAX_WIDTH));
             window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(night ? 28 : 24));
@@ -445,7 +450,9 @@ final class LedgerStyle {
 
     static void pressFeedback(View view) {
         if (view == null) return;
+        ShapeTouch shape = new ShapeTouch();
         view.setOnTouchListener((v, event) -> {
+            if ((v.isClickable() || v.isLongClickable()) && shape.reject(v, event)) return true;
             if (!v.isEnabled() || !ValueAnimator.areAnimatorsEnabled()) return false;
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
@@ -711,6 +718,8 @@ final class LedgerStyle {
     }
 
     void spinner(Spinner spinner) {
+        ShapeTouch shape = new ShapeTouch();
+        spinner.setOnTouchListener(shape::reject);
         spinner.setBackgroundTintList(null);
         spinner.setBackground(ripple(rounded(nested, stroke, CONTROL_RADIUS), CONTROL_RADIUS));
         spinner.setPadding(dp(CONTROL_GAP), 0, dp(ITEM_GAP), 0);

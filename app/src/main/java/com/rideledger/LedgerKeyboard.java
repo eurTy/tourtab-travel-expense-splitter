@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 final class LedgerKeyboard extends LinearLayout {
     private static final int KEY_HEIGHT = 48;
     private static final int ROW_GAP = 6;
-    private enum KeyFace { INPUT, UTILITY, OPERATOR, ACTION }
+    private enum KeyFace { INPUT, LETTER, UTILITY, OPERATOR, ACTION }
 
     private final LedgerStyle style;
     private final View focusSink;
@@ -148,40 +148,46 @@ final class LedgerKeyboard extends LinearLayout {
 
     private void buildEnglishPad() {
         int rowGap = style.dp(ROW_GAP);
-        int keyGap = style.dp(4);
+        int keyGap = style.dp(3);
         int keyHeight = style.dp(KEY_HEIGHT);
-        // Keep QWERTY where ten 44dp targets fit. Reflow the full alphabet on narrow phones.
-        int width = Math.min(style.windowWidth(), style.dp(LedgerStyle.FORM_MAX_WIDTH)) - style.dp(16);
-        int columns = Math.max(1, Math.min(10, (width + keyGap) / (style.dp(44) + keyGap)));
-        boolean wide = columns == 10;
-        String symbols = "ABCDEFGHIJKLMNOPQRSTUVWXYZ⌫";
-        String[] qwerty = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM⌫"};
-        int rows = wide ? qwerty.length : (symbols.length() + columns - 1) / columns;
-        for (int r = 0; r < rows; r++) {
+        // Each row uses ten equal units and nine gaps at the actual panel width.
+        // Half-pitch offsets keep the home and bottom rows centered even inside a sheet.
+        String[] qwerty = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+        englishPad.setLayoutDirection(LAYOUT_DIRECTION_LTR);
+        for (int r = 0; r < qwerty.length; r++) {
             LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(HORIZONTAL);
             row.setBaselineAligned(false);
             LayoutParams rowParams = new LayoutParams(-1, keyHeight);
             if (r > 0) rowParams.topMargin = rowGap;
-            String line = wide ? qwerty[r] : symbols.substring(r * columns, Math.min(symbols.length(), (r + 1) * columns));
-            float indent = wide && r == 2 ? 1.25f : (columns - line.length()) / 2f;
-            if (indent > 0) addSpacer(row, indent);
+            String line = qwerty[r];
+            float indent = (10 - line.length()) / 2f;
+            if (indent > 0) {
+                LayoutParams start = new LayoutParams(0, -1, indent);
+                start.rightMargin = Math.round(indent * keyGap);
+                row.addView(new View(getContext()), start);
+            }
             for (int i = 0; i < line.length(); i++) {
                 String ch = String.valueOf(line.charAt(i));
-                boolean back = "⌫".equals(ch);
-                TextView key = keyView(ch, 17, back ? KeyFace.UTILITY : KeyFace.INPUT);
-                if (back) {
-                    key.setContentDescription("退格，长按清空");
-                    key.setOnClickListener(v -> backspace());
-                    key.setOnLongClickListener(v -> clearField());
-                } else {
-                    key.setOnClickListener(v -> insertLetter(ch));
-                }
-                LayoutParams params = new LayoutParams(0, -1, wide && back ? 1.75f : 1f);
-                if (i > 0) params.setMarginStart(keyGap);
+                TextView key = keyView(ch, 17, KeyFace.LETTER);
+                key.setOnClickListener(v -> insertLetter(ch));
+                LayoutParams params = new LayoutParams(0, -1, 1f);
+                if (i > 0) params.leftMargin = keyGap;
                 row.addView(key, params);
             }
-            if (indent > 0 && !(wide && r == 2)) addSpacer(row, indent);
+            if (indent > 0) {
+                LayoutParams end = new LayoutParams(0, -1, indent);
+                end.leftMargin = Math.round(indent * keyGap);
+                if (r == 2) {
+                    TextView back = keyView("⌫", 17, KeyFace.UTILITY);
+                    back.setContentDescription("退格，长按清空");
+                    back.setOnClickListener(v -> backspace());
+                    back.setOnLongClickListener(v -> clearField());
+                    row.addView(back, end);
+                } else {
+                    row.addView(new View(getContext()), end);
+                }
+            }
             englishPad.addView(row, rowParams);
         }
 
@@ -212,10 +218,6 @@ final class LedgerKeyboard extends LinearLayout {
         englishPad.addView(bottomRow, bottomParams);
     }
 
-    private void addSpacer(LinearLayout row, float weight) {
-        row.addView(new View(getContext()), new LayoutParams(0, -1, weight));
-    }
-
     private TextView buildActionKey() {
         TextView action = keyView("完成", 15, KeyFace.ACTION);
         action.setOnClickListener(v -> performAction());
@@ -231,16 +233,18 @@ final class LedgerKeyboard extends LinearLayout {
         // Single-line text scrolls horizontally and can push a centered foreground icon off the key.
         if (!icon) view.setSingleLine(true);
         view.setIncludeFontPadding(false);
-        if (!icon && getResources().getConfiguration().fontScale > 1.2f) {
+        if (face == KeyFace.LETTER) view.setHorizontallyScrolling(false);
+        if (face == KeyFace.LETTER || (!icon && getResources().getConfiguration().fontScale > 1.2f)) {
             view.setAutoSizeTextTypeUniformWithConfiguration(10, sp, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         }
         LedgerStyle.pressFeedback(view);
         view.setFocusable(false);
         view.setFocusableInTouchMode(false);
-        int radius = face == KeyFace.OPERATOR || face == KeyFace.ACTION
+        int radius = face == KeyFace.LETTER ? 8 : face == KeyFace.OPERATOR || face == KeyFace.ACTION
                 ? LedgerStyle.PILL_RADIUS : LedgerStyle.CONTROL_RADIUS;
-        int fill = face == KeyFace.ACTION ? style.primary : face == KeyFace.INPUT ? style.selected : style.soft;
-        view.setBackground(style.ripple(style.rounded(fill, face == KeyFace.INPUT ? style.stroke : 0, radius), radius));
+        boolean input = face == KeyFace.INPUT || face == KeyFace.LETTER;
+        int fill = face == KeyFace.ACTION ? style.primary : input ? style.selected : style.soft;
+        view.setBackground(style.ripple(style.rounded(fill, input ? style.stroke : 0, radius), radius));
         view.setPadding(0, 0, 0, 0);
         if (icon) {
             view.setForeground("⌫".equals(label) ? backspaceIcon() : getContext().getDrawable(R.drawable.ic_ledger_down));

@@ -10,7 +10,6 @@ import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.view.View;
@@ -45,29 +44,9 @@ final class LedgerBlur implements View.OnAttachStateChangeListener {
     static void popup(View menu, View anchor) {
         // Spinner also asks for rows while measuring, before its list has a window.
         if (menu == null || menu.getTag(R.id.ledger_blur_binding) != null) return;
+        ShapeTouch.menu(menu);
         View host = anchor.getRootView().findViewById(android.R.id.content);
         if (host != null) new LedgerBlur(menu, host, null);
-    }
-
-    /** A non-modal suggestion list must leave both the caret and the keyboard legible. */
-    static void suggestions(View list, View field) {
-        if (list == null) return;
-        list.post(() -> {
-            if (!list.isAttachedToWindow() || !field.isAttachedToWindow()) return;
-            View host = field.getRootView().findViewById(android.R.id.content);
-            if (host == null || list.getWidth() == 0) return;
-            int[] a = new int[2], b = new int[2];
-            host.getLocationOnScreen(a);
-            list.getLocationOnScreen(b);
-            int x = b[0] - a[0], y = b[1] - a[1];
-            Drawable crop = new InsetDrawable(sample(host), -x, -y,
-                    x + list.getWidth() - host.getWidth(), y + list.getHeight() - host.getHeight());
-            ColorDrawable tint = new ColorDrawable(field.getContext().getColor(R.color.ledger_menu_glass));
-            int left = list.getPaddingLeft(), top = list.getPaddingTop();
-            int right = list.getPaddingRight(), bottom = list.getPaddingBottom();
-            list.setBackground(new LayerDrawable(new Drawable[]{crop, tint}));
-            list.setPadding(left, top, right, bottom);
-        });
     }
 
     private LedgerBlur(View view, View host, WindowManager manager) {

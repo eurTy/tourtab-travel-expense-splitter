@@ -147,7 +147,7 @@ final class ReceiptUi {
         int index = parent.indexOfChild(input);
         LinearLayout.LayoutParams sizing = (LinearLayout.LayoutParams) input.getLayoutParams();
         parent.removeView(input);
-        LinearLayout row = new LinearLayout(activity);
+        LinearLayout row = new ShapeTouch.Row(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
         parent.addView(row, index, sizing);
         row.addView(input, new LinearLayout.LayoutParams(0, -2, 1));

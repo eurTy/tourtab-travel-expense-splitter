@@ -341,7 +341,8 @@ final class TeamBle {
             acceptor.setDaemon(true);
             acceptor.start();
             try {
-                BluetoothServerSocket rfcommListening = adapter.listenUsingInsecureRfcommWithServiceRecord("RideLedger", rfcommUuid);
+                BluetoothServerSocket rfcommListening = adapter.listenUsingInsecureRfcommWithServiceRecord(
+                        context.getString(R.string.tourtab_brand), rfcommUuid);
                 rfcommServer = rfcommListening;
                 Thread rfcommAcceptor = new Thread(() -> accept(rfcommListening), "RideLedger-team-RFCOMM");
                 rfcommAcceptor.setDaemon(true);

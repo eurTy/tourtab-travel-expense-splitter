@@ -27,7 +27,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_ride_ledger"
         android:roundIcon="@mipmap/ic_ride_ledger"
-        android:label="旅行账本"
+        android:label="@string/tourtab_brand"
         android:theme="@style/LedgerTheme"
         android:usesCleartextTraffic="false">
         <provider android:name=".ReceiptCamera" android:authorities="com.rideledger.receipt-camera"

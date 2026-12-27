@@ -44,6 +44,7 @@ final class PeerProtocol {
         final LedgerStore.Trip trip;
         final JSONObject hashes = new JSONObject();
         final Map<String, JSONObject> events = new LinkedHashMap<>();
+        boolean timed;
         String root;
         Snapshot(LedgerStore.Trip trip) { this.trip = trip; }
     }
@@ -83,6 +84,7 @@ final class PeerProtocol {
             Snapshot snapshot = new Snapshot(trip);
             if (teamTrip != null) result.syncPoint = journal.syncPoint;
             for (LedgerStore.Event entry : journal.events) {
+                snapshot.timed |= ExpenseTime.tagged(entry);
                 JSONObject event = entry.json();
                 LedgerRules.normalizeCurrencies(entry.data);
                 snapshot.events.put(entry.id, event);
@@ -95,7 +97,7 @@ final class PeerProtocol {
     Result progress() { return result; }
     Result exchange(PeerWire wire, boolean modern) throws Exception {
         this.wire = wire;
-        if (!modern && sessionKey.isEmpty()) return legacyInitiator();
+        if (!modern && sessionKey.isEmpty() && snapshots.values().stream().noneMatch(s -> s.timed)) return legacyInitiator();
         session = UUID.randomUUID().toString();
         wire.write(hello(false));
         JSONObject remote = wire.read(); readHello(remote, "hello");
@@ -135,7 +137,7 @@ final class PeerProtocol {
         for (Snapshot value : snapshots.values()) {
             if (onlyCommon && !common.containsKey(value.trip.id)) continue;
             values.put(SyncCodec.sealPeer(wireTrip(value.trip), payload("manifest").put("root", value.root)
-                    .put("count", value.events.size()).put("paged", !sessionKey.isEmpty())));
+                    .put("count", value.events.size()).put("expenseTime", 1).put("paged", !sessionKey.isEmpty())));
         }
         return frame("hello").put("bundles", values);
     }
@@ -153,6 +155,7 @@ final class PeerProtocol {
             if (own == null) continue;
             try {
                 JSONObject value = open(own, bundle, "manifest");
+                if (own.timed && value.optInt("expenseTime") != 1) throw new IllegalArgumentException("预付账目需双方更新应用");
                 String root = value.getString("root"); int count = value.getInt("count");
                 boolean paged = !sessionKey.isEmpty() && value.optBoolean("paged");
                 if (!root.matches("[a-f0-9]{64}") || count < 0 || (!paged && count > LEGACY_LIMIT) ||
@@ -375,7 +378,9 @@ final class PeerProtocol {
     // The published desktop/web client still uses version 1. Keep that path interoperable.
     private JSONObject legacySnapshot() throws Exception {
         JSONArray bundles = new JSONArray();
-        for (Snapshot snapshot : snapshots.values()) bundles.put(SyncCodec.bundle(store, snapshot.trip));
+        for (Snapshot snapshot : snapshots.values()) synchronized (store) {
+            if (!store.hasConsumptionTime(snapshot.trip.id)) bundles.put(SyncCodec.bundle(store, snapshot.trip));
+        }
         return new JSONObject().put("version", 1).put("bundles", bundles).put("peerProtocol", VERSION).put("deviceId", deviceId);
     }
     private JSONArray mergeLegacy(JSONObject message) throws Exception {
@@ -389,6 +394,7 @@ final class PeerProtocol {
                 synchronized (store) {
                     LedgerStore.Trip trip = store.getTrip(bundle.getString("tripId"));
                     if (trip == null || trip.team != null) continue;
+                    if (store.hasConsumptionTime(trip.id)) { failure = true; continue; }
                     int added = store.mergeStrict(trip.id, SyncCodec.legacyEvents(trip, bundle));
                     result.added += added; if (added > 0) listener.stored(added);
                     accepted.put(bundle);

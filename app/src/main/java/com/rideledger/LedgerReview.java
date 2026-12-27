@@ -34,7 +34,7 @@ final class LedgerReview {
     static final class Row {
         final LedgerStore.Event event;
         final String id, filter, label;
-        final String time, type, people, amount, received, split, note;
+        final String time, consumption, type, people, amount, received, split, note;
         final long localRow;
         final LedgerReceipts.Entry receipt;
         final boolean receiptPending;
@@ -46,6 +46,8 @@ final class LedgerReview {
             id = event.id;
             this.filter = filter;
             this.time = time;
+            consumption = ExpenseTime.selected(event.data) > 0
+                    ? ExpenseTime.format(ExpenseTime.at(event), ExpenseTime.zone(event.data)) : "";
             this.type = type;
             this.people = people;
             this.amount = amount;
@@ -55,9 +57,30 @@ final class LedgerReview {
             this.receipt = receipt;
             this.receiptPending = receiptPending;
             localRow = event.localRow;
-            label = time + "  " + exportLine + (split.isEmpty() ? "" : "\n分摊：" + split) +
+            label = (consumption.isEmpty() ? time : "付款 " + time + " · 消费 " + consumption)
+                    + "  " + exportLine + (split.isEmpty() ? "" : "\n分摊：" + split) +
                     (note.isEmpty() ? "" : "\n" + ExpenseCategory.visibleNote(note));
         }
+
+        String displayTime() {
+            if (consumption.isEmpty()) return time;
+            return (ExpenseTime.at(event) > System.currentTimeMillis() ? "预付 · " : "消费 · ") + consumption;
+        }
+    }
+
+    static boolean projected(List<Row> records) {
+        long now = System.currentTimeMillis();
+        for (Row row : records) {
+            if (!row.consumption.isEmpty() && ExpenseTime.at(row.event) > now
+                    && "shared".equals(row.filter) && !"custom".equals(row.event.data.optString("mode"))) return true;
+        }
+        return false;
+    }
+
+    String settlementSummary() {
+        boolean estimate = projected(records);
+        if (settlement.isEmpty()) return estimate ? " · 预计结清" : " · 已结清";
+        return (estimate ? " · 预计 " : " · ") + settlement.size() + " 笔待结算";
     }
 
     final TripRates rates;

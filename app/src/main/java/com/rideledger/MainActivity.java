@@ -48,6 +48,7 @@ public final class MainActivity extends LedgerActivity {
     private Future<?> reviewLoad;
     private long reviewGeneration;
     private long tripsGeneration;
+    private String tripsPageFor;
     private boolean reviewDirty;
     private FrameLayout reviewContent;
     private FrameLayout snackbarHost;
@@ -124,7 +125,7 @@ public final class MainActivity extends LedgerActivity {
         });
         currencyHistory = new CurrencyHistory(uiPrefs, store);
         noteHistory = new NoteHistory(uiPrefs);
-        forms = new LedgerForms(this, ledgerActions, currencyHistory, noteHistory, receipts, reviewReader,
+        forms = new LedgerForms(this, store, ledgerActions, currencyHistory, noteHistory, receipts, reviewReader,
                 trip -> afterSave(trip, false), this::error);
         tripReports = new TripReports(this, store, reviewReader, forms,
                 (trip, hasReceipts) -> backupCoordinator.chooseExportFormat(trip, hasReceipts));
@@ -273,9 +274,9 @@ public final class MainActivity extends LedgerActivity {
     }
 
     private void onSyncChanged(int count) {
-        if (count > 0 && tripReports != null) tripReports.changed(currentTripId);
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
         boolean rosterChanged = trip != null && !trip.seatNames.equals(renderedSeatNames);
+        if ((count > 0 || rosterChanged) && tripReports != null) tripReports.changed(currentTripId);
         if (trip != null && store.seatReleased(trip) != renderedReleased) {
             render();
             startSelectedSync();
@@ -407,6 +408,7 @@ public final class MainActivity extends LedgerActivity {
         cancelReviewLoad();
         syncDetails.dismiss();
         tripReports.invalidatePendingReport();
+        tripsPageFor = null;
         reviewContent = null;
         rememberQuickEntry();
         quickEntry = null;
@@ -555,12 +557,16 @@ public final class MainActivity extends LedgerActivity {
     }
 
     private void renderTrips() {
+        // A roster update may redraw the cards while an explicit report tap is still loading.
+        String requested = currentTripId != null && currentTripId.equals(tripsPageFor)
+                ? tripReports.pendingTripId() : null;
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         int inset = style.contentInset(style.windowWidth(), LedgerStyle.PAGE_INSET, LedgerStyle.PAGE_MAX_WIDTH);
         body.setPadding(0, 0, 0, dp(currentTripId == null ? 8 : 0));
         body.setClipChildren(false);
         displayPage(body);
+        tripsPageFor = currentTripId;
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         TextView appearance = style.icon(R.drawable.ic_ledger_theme, "切换主题", null);
@@ -595,6 +601,7 @@ public final class MainActivity extends LedgerActivity {
         scroll.addView(cards);
         area.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         List<LedgerStore.Trip> trips = store.trips();
+        if (requested != null && trips.stream().anyMatch(t -> t.id.equals(requested))) tripReports.show(requested);
         if (Build.VERSION.SDK_INT < 29) text(cards, "组队需 Android 10 及以上版本", LedgerStyle.LABEL, style.muted);
         if (trips.isEmpty()) {
             LinearLayout empty = style.emptyState(R.drawable.ic_ledger_trip, "暂无旅行", null, null, null);
@@ -651,7 +658,7 @@ public final class MainActivity extends LedgerActivity {
         if (Build.VERSION.SDK_INT >= 29) {
             LinearLayout team = tools.group("同行与同步");
             tools.action(team, R.drawable.ic_ledger_join, "加入小队", null, () -> openTeam(TeamSetupActivity.JOIN, null));
-            List<LedgerStore.HistoricalPeer> historyPeers = store.historicalPeers(this);
+            List<CompanionProfiles.Profile> historyPeers = new CompanionProfiles(this, store).list(false);
             boolean canInviteCurrent = current != null && current.team != null && current.people() > 1 && store.teamReady(current);
             if (canInviteCurrent || !historyPeers.isEmpty()) {
                 TextView historyCount = style.text(historyPeers.isEmpty() ? "" : String.valueOf(historyPeers.size()), 13, style.muted);
@@ -868,7 +875,7 @@ public final class MainActivity extends LedgerActivity {
                         int currencies = Math.max(summary.spent.size(), review.cashTotal.size());
                         String text = review.records.size() + " 笔记录"
                                 + (currencies > 0 ? " · " + currencies + " 币种" : "")
-                                + (review.settlement.isEmpty() ? " · 已结清" : " · " + review.settlement.size() + " 笔待结算");
+                                + review.settlementSummary();
                         summaries.add(text);
                     }
                 } catch (RuntimeException ignored) {

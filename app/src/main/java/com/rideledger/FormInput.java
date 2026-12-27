@@ -65,7 +65,7 @@ final class FormInput {
         private boolean inEditor(View view, int x, int y) {
             if (view.getVisibility() != View.VISIBLE || !view.getGlobalVisibleRect(bounds)
                     || !bounds.contains(x, y)) return false;
-            if (view instanceof LedgerKeyboard || view instanceof EditText) return true;
+            if (view instanceof LedgerKeyboard || view instanceof EditText || view instanceof ItineraryStrip) return true;
             if (view instanceof ViewGroup) {
                 ViewGroup group = (ViewGroup) view;
                 for (int i = group.getChildCount() - 1; i >= 0; i--) {

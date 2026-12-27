@@ -89,6 +89,7 @@ public final class SyncTestInstrumentation extends Instrumentation {
     }
 
     private void checkKeyboard() {
+        check("currency keyboard: QWERTY rows, touch bounds and field isolation", () -> EnglishKeyboardChecks.run(this));
         check("keyboard: live totals, expression backspace, text replacement, IME isolation and direct save",
                 () -> QuickEntryRegressionChecks.runKeyboard(this));
     }
@@ -112,6 +113,10 @@ public final class SyncTestInstrumentation extends Instrumentation {
     private void runChecks(JSONObject fixture, Bundle result) throws Exception {
         check("rate precision and per-trip migration", () -> RateMigrationChecks.run(getTargetContext()));
         check("trip settings: concurrent rates, policy guards and participant restore", () -> TripRateChecks.run(store(context())));
+        check("prepayments: joining, leaving, revisions, exchange and backups", () -> PrepaymentChecks.run(getTargetContext()));
+        check("itinerary: dated suggestions and reusable notes", () -> ItineraryChecks.run(getTargetContext()));
+        check("consumption wheels: calendar, time, accessibility and narrow layout", () -> ConsumptionWheelChecks.run(this));
+        check("touch: visible shape, edges and dragging", () -> ShapeTouchChecks.run(this));
         check("mid-trip: seat reindex, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
         check("member policy: effective AA across revisions, exports, currencies and restores", PolicyAccountingChecks::run);
         check("member settlement: repayments, FX, timeline, rounding and excess payment", MemberBalanceChecks::run);
@@ -282,6 +287,8 @@ public final class SyncTestInstrumentation extends Instrumentation {
                         "removed cursor skipped next trip");
                 require(SyncJobService.nextTrip(trips, rotationC.id) == rotationA, "queue did not wrap");
             });
+            CompanionProfileChecks.run(getTargetContext(), (name, action) -> check(name, action::run));
+            SelfNameChecks.run(getTargetContext(), (name, action) -> check(name, action::run));
             TeamChecks.run(getTargetContext(), (name, action) -> check(name, action::run));
             check("review groups currencies by payment direction", () -> {
                 LedgerStore.Trip trip = store(context()).createTeam("结算检查",

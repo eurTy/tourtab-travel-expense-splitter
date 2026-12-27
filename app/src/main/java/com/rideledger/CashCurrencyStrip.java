@@ -105,14 +105,14 @@ final class CashCurrencyStrip extends SelectionTrack.Viewport {
         super.onMeasure(widthSpec, heightSpec);
     }
 
-    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+    @Override boolean dispatchTrackTouch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             removeCallbacks(settle);
             touching = true;
             edgeSignalled = false;
         }
-        boolean handled = super.dispatchTouchEvent(event);
+        boolean handled = super.dispatchTrackTouch(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             touching = false;
             scheduleSnap();

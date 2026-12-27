@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -21,14 +22,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.math.BigInteger;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -37,9 +35,45 @@ import java.util.TreeMap;
 final class MidTripJoinSheet {
     private static final String[] MODES = {"after_join", "from_time", "all_history"};
     private static final String[] MODE_LABELS = {"即刻起算", "指定时间", "全部历史"};
-    private static final SimpleDateFormat SHORT_TIME = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
-
     private MidTripJoinSheet() {}
+
+    /** Newest to oldest, with a distinct "now" stop between future and historical expenses. */
+    static final class Timeline {
+        final List<LedgerStore.Event> rows;
+        final int nowPosition;
+
+        Timeline(List<LedgerStore.Event> expenses, long now) {
+            rows = new ArrayList<>(expenses);
+            rows.sort(Comparator.comparingLong(ExpenseTime::at).thenComparing(e -> e.id).reversed());
+            int future = 0;
+            while (future < rows.size() && ExpenseTime.at(rows.get(future)) > now) future++;
+            nowPosition = future;
+        }
+
+        LedgerStore.Event stop(int position) {
+            if (position == nowPosition) return null;
+            return rows.get(position < nowPosition ? position : position - 1);
+        }
+
+        int positionFor(LedgerTotals.MemberPolicy policy, long now) {
+            if (policy == null || "all_history".equals(policy.mode)) return rows.size();
+            // A pause or per-row exclusion must not move the saved boundary.
+            int eligible = 0;
+            for (LedgerStore.Event row : rows) {
+                if (!LedgerTotals.MemberPolicy.inRange(row, policy.mode, policy.effectiveAt, policy.firstId)) break;
+                eligible++;
+            }
+            return policy.effectiveAt > now ? Math.max(0, eligible - 1) : eligible;
+        }
+    }
+
+    private static String timeLabel(LedgerStore.Event row) {
+        return row == null ? "现在" : ExpenseTime.format(ExpenseTime.at(row), ExpenseTime.zone(row.data));
+    }
+
+    private static String edgeLabel(LedgerStore.Event row) {
+        return row == null ? "现在" : timeLabel(row).substring(5);
+    }
 
     static void show(Activity activity, LedgerStore store, LedgerStore.Trip trip, String targetMember,
                      Runnable onSaved, java.util.function.Consumer<Exception> onError) {
@@ -48,17 +82,16 @@ final class MidTripJoinSheet {
         Map<String, LedgerTotals.MemberPolicy> existingPolicies = LedgerTotals.extractPolicies(all);
         LedgerTotals.MemberPolicy currentPolicy = existingPolicies.get(targetMember);
 
-        // Chronological list of shared expenses eligible for mid-trip join projection (oldest -> newest).
+        // Keep the list, slider stops and contribution previews in one consumption-time order.
         List<LedgerStore.Event> sharedExpenses = new ArrayList<>();
         for (LedgerStore.Event e : LedgerRevisions.visibleRecords(all)) {
             if ("expense".equals(e.kind) && "shared".equals(e.data.optString("mode"))) {
                 sharedExpenses.add(e);
             }
         }
-        sharedExpenses.sort(Comparator.comparingLong((LedgerStore.Event e) -> e.at).thenComparing(e -> e.id));
-        // Display list is newest -> oldest so top items match "现在" and sweeping down walks back in time.
-        List<LedgerStore.Event> displayExpenses = new ArrayList<>(sharedExpenses);
-        Collections.reverse(displayExpenses);
+        long openedAt = System.currentTimeMillis();
+        Timeline timeline = new Timeline(sharedExpenses, openedAt);
+        List<LedgerStore.Event> displayExpenses = timeline.rows;
 
         Dialog dialog = new Dialog(activity, R.style.LedgerSheetHost);
         LinearLayout panel = new LinearLayout(activity);
@@ -103,14 +136,10 @@ final class MidTripJoinSheet {
             excludedIds.addAll(currentPolicy.excluded);
         }
 
-        // Reversed timeline progress: 0 = "现在" (left, 0 historical), totalCount = earliest expense (right, all historical).
         java.util.function.Predicate<LedgerStore.Event> afterStart = e ->
                 LedgerTotals.MemberPolicy.inRange(e, MODES[modeIndex[0]], effectiveAt[0], firstId[0]);
         java.util.function.Predicate<LedgerStore.Event> within = e ->
-                afterStart.test(e) && (currentPolicy == null || !currentPolicy.pausedAt(e.at));
-        // A pause excludes rows, but does not move the timeline's starting point.
-        int initialProgress = 0;
-        for (LedgerStore.Event expense : sharedExpenses) if (afterStart.test(expense)) initialProgress++;
+                afterStart.test(e) && (currentPolicy == null || !currentPolicy.pausedAt(ExpenseTime.at(e)));
         // The target's included share depends only on the other seats. Calculate it once
         // with the same per-currency remainder rules as the ledger, even for 1 JPY.
         Map<String, LedgerTotals.MemberPolicy> others = new java.util.HashMap<>(existingPolicies);
@@ -118,7 +147,7 @@ final class MidTripJoinSheet {
         List<Map<String, Long>> contributions = new ArrayList<>();
         List<String> amounts = new ArrayList<>();
         try {
-            for (LedgerStore.Event expense : sharedExpenses) {
+            for (LedgerStore.Event expense : displayExpenses) {
                 ExpensePayments payments = ExpensePayments.read(expense.data);
                 boolean mixed = payments.isMultiCurrency();
                 Map<String, Long> totals = mixed ? payments.totalsByCurrency()
@@ -147,13 +176,11 @@ final class MidTripJoinSheet {
         TextView timeMarker = style.text("", LedgerStyle.LABEL, style.title);
         timeMarker.setTypeface(LedgerStyle.MEDIUM);
         SeekBar seekBar = new SeekBar(activity);
-        LinearLayout tickRow = new LinearLayout(activity);
-        tickRow.setOrientation(LinearLayout.HORIZONTAL);
+        FrameLayout tickRow = new FrameLayout(activity);
         TextView startLabel = style.text("", 12, style.muted);
         TextView endLabel = style.text("", 12, style.muted);
-        endLabel.setGravity(Gravity.END);
-        tickRow.addView(startLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        tickRow.addView(endLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        tickRow.addView(startLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.START));
+        tickRow.addView(endLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.END));
 
         TextView preview = style.text("", LedgerStyle.LABEL, style.ink);
         preview.setTypeface(LedgerStyle.MEDIUM);
@@ -182,22 +209,17 @@ final class MidTripJoinSheet {
         listScroll.setVisibility(View.GONE);
 
         seekBar.setMax(Math.max(1, totalCount));
-        seekBar.setProgress(initialProgress);
+        seekBar.setProgress(timeline.positionFor(currentPolicy, openedAt));
         final boolean[] listExpanded = {false};
         final boolean[] builtRows = {false};
         final List<CheckBox> rowBoxes = new ArrayList<>();
         final Runnable[] updatePreviewAndRows = new Runnable[1];
 
-        java.util.function.IntToLongFunction progressToTime = p -> {
-            if (totalCount == 0 || p <= 0) return System.currentTimeMillis();
-            if (p >= totalCount) return sharedExpenses.get(0).at;
-            return sharedExpenses.get(totalCount - p).at;
-        };
-
         java.util.function.IntConsumer boundary = p -> {
-            useSaveTime[0] = p <= 0 || totalCount == 0;
-            effectiveAt[0] = progressToTime.applyAsLong(p);
-            firstId[0] = useSaveTime[0] ? "" : sharedExpenses.get(totalCount - p).id;
+            LedgerStore.Event row = timeline.stop(p);
+            useSaveTime[0] = row == null;
+            effectiveAt[0] = row == null ? System.currentTimeMillis() : ExpenseTime.at(row);
+            firstId[0] = row == null ? "" : row.id;
         };
 
         Runnable syncTabs = () -> {
@@ -228,7 +250,7 @@ final class MidTripJoinSheet {
                     firstId[0] = "";
                     useSaveTime[0] = index == 0;
                     effectiveAt[0] = index == 0 ? System.currentTimeMillis() : 0L;
-                    seekBar.setProgress(index == 0 ? 0 : totalCount);
+                    seekBar.setProgress(index == 0 ? timeline.nowPosition : totalCount);
                 }
                 modeIndex[0] = index;
                 syncTabs.run();
@@ -258,13 +280,24 @@ final class MidTripJoinSheet {
         tlLp.bottomMargin = style.dp(12);
         sheet.addView(timelineBox, tlLp);
 
-        // Left = "现在", Right = earliest shared expense (walk backward in time from now -> start).
-        if (totalCount > 0) {
-            startLabel.setText("现在");
-            endLabel.setText(SHORT_TIME.format(new Date(sharedExpenses.get(0).at)));
-        } else {
-            startLabel.setText("现在");
-            endLabel.setText("暂无共同支出");
+        startLabel.setText(edgeLabel(timeline.stop(0)));
+        endLabel.setText(edgeLabel(timeline.stop(totalCount)));
+        if (timeline.nowPosition > 0 && timeline.nowPosition < totalCount) {
+            TextView now = style.text("现在", 12, style.muted);
+            tickRow.addView(now, new FrameLayout.LayoutParams(-2, -2));
+            tickRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                float fraction = timeline.nowPosition / (float) totalCount;
+                if (seekBar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) fraction = 1f - fraction;
+                float center = seekBar.getPaddingLeft() + fraction *
+                        (v.getWidth() - seekBar.getPaddingLeft() - seekBar.getPaddingRight());
+                float x = Math.max(0, Math.min(v.getWidth() - now.getWidth(), center - now.getWidth() / 2f));
+                now.setX(x);
+                for (TextView edge : new TextView[]{startLabel, endLabel}) {
+                    boolean overlap = edge.getLeft() < x + now.getWidth() + style.dp(4)
+                            && edge.getRight() > x - style.dp(4);
+                    edge.setVisibility(overlap ? View.INVISIBLE : View.VISIBLE);
+                }
+            });
         }
 
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -304,8 +337,8 @@ final class MidTripJoinSheet {
                 LedgerStore.Event expense = displayExpenses.get(i);
                 CheckBox box = new CheckBox(activity);
                 String note = ExpenseCategory.visibleNote(expense.data.optString("note", ""));
-                String label = SHORT_TIME.format(new Date(expense.at))
-                        + "  " + amounts.get(totalCount - 1 - i)
+                String label = timeLabel(expense)
+                        + "  " + amounts.get(i)
                         + (note.isEmpty() ? "" : " · " + note);
                 box.setText(label);
                 box.setTextSize(LedgerStyle.CAPTION);
@@ -326,16 +359,16 @@ final class MidTripJoinSheet {
             boolean showTimeline = "from_time".equals(mode) && totalCount > 0;
             timelineBox.setVisibility(showTimeline ? View.VISIBLE : View.GONE);
             if (showTimeline) {
-                int p = seekBar.getProgress();
-                String label = p <= 0
-                        ? "向右滑动可纳入历史支出"
-                        : "起算时间 " + SHORT_TIME.format(new Date(progressToTime.applyAsLong(p)));
-                timeMarker.setText(label);
+                LedgerStore.Event row = timeline.stop(seekBar.getProgress());
+                String zone = row == null ? "" : ExpenseTime.zone(row.data);
+                String selected = useSaveTime[0] ? "现在" : ExpenseTime.format(effectiveAt[0], zone);
+                timeMarker.setText("起算时间 " + selected);
+                seekBar.setContentDescription(timeMarker.getText());
             }
             int includedCount = 0;
             Map<String, BigInteger> estimateByCur = new TreeMap<>();
-            for (int i = 0; i < sharedExpenses.size(); i++) {
-                LedgerStore.Event expense = sharedExpenses.get(i);
+            for (int i = 0; i < displayExpenses.size(); i++) {
+                LedgerStore.Event expense = displayExpenses.get(i);
                 if (!within.test(expense) || excludedIds.contains(expense.id)) continue;
                 includedCount++;
                 contributions.get(i).forEach((code, amount) ->

@@ -8,6 +8,8 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -61,8 +63,8 @@ public final class TeamSetupActivity extends LedgerActivity {
     private Button tokenToggle, readToken;
     private boolean tokenExpanded;
     private SeekBar expected;
+    private CompanionPicker companions;
     private RadioGroup seat;
-    private ImageView qr;
     private AlertDialog textInviteDialog;
     private Button ready, retry, changeName, otherTrip;
     private LedgerStore.Trip preview;
@@ -90,6 +92,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (name != null && saved.containsKey("name")) name.setText(saved.getString("name"));
             if (manual != null && saved.containsKey("manual")) manual.setText(saved.getString("manual"));
             if (expected != null) expected.setProgress(saved.getInt("expected") + 1);
+            if (companions != null) companions.restoreSelection(saved);
             if (seat != null) check(seat, saved.getInt("seat", -1));
         }
     }
@@ -110,6 +113,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         if (name != null) out.putString("name", value(name));
         if (manual != null) out.putString("manual", value(manual));
         if (expected != null) out.putInt("expected", expected.getProgress() - 1);
+        if (companions != null) companions.saveSelection(out);
         if (seat != null) out.putInt("seat", selected(seat));
     }
 
@@ -150,19 +154,21 @@ public final class TeamSetupActivity extends LedgerActivity {
         releaseSetup();
         if (textInviteDialog != null) textInviteDialog.dismiss();
         decoder.shutdownNow();
+        if (companions != null) companions.dismiss();
         super.onDestroy();
     }
 
     private LedgerStore.Trip trip() { return tripId == null ? null : store.getTrip(tripId); }
 
     private void show() {
+        if (companions != null) companions.dismiss();
+        companions = null;
         title = name = manual = null;
         expected = null;
         seat = null;
         identity = null;
         count = roster = history = nameConflict = joinHelp = null;
         ready = retry = changeName = otherTrip = null;
-        qr = null;
         LedgerStore.Trip current = trip();
         String heading = JOIN.equals(mode) ? "加入小队" : current == null ? "新建旅行" : "邀请同伴";
         ScrollView scroll = new ScrollView(this) {
@@ -176,6 +182,10 @@ public final class TeamSetupActivity extends LedgerActivity {
             }
         };
         scroll.setFillViewport(true);
+        // Insets may resize the viewport after the input was focused. Include its inline message.
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (b - t != ob - ot) revealNameError();
+        });
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setClipToPadding(false);
@@ -203,19 +213,19 @@ public final class TeamSetupActivity extends LedgerActivity {
     }
 
     private void organizing(LedgerStore.Trip current) {
-        List<LedgerStore.HistoricalPeer> pastPeers = store.historicalPeers(this);
+        CompanionProfiles profiles = new CompanionProfiles(this, store);
         if (current == null) {
             title = input(body, "旅行名称", 80);
-            name = input(body, "本人名称", 30);
-            String lastOrg = store.lastOrganizerName();
-            if (!lastOrg.isEmpty() && value(name).isEmpty()) name.setText(lastOrg);
+            addSelfName(body, null);
             FormInput.next(title, name);
             showTeamSize();
-            if (!pastPeers.isEmpty()) addHistoricalPeersPicker(pastPeers);
+            companions = new CompanionPicker(this, style, profiles, title, expected);
+            body.addView(companions, new LinearLayout.LayoutParams(-1, -2));
             status = text(body, "", LedgerStyle.LABEL, style.muted);
             clearStatusOnEdit(title);
             clearStatusOnEdit(name);
             button(body, "生成邀请", LedgerStyle.Action.PRIMARY, () -> {
+                if (!value(title).isEmpty() && !validateSelfName(null)) return;
                 try {
                     LedgerStore.Trip created = creator.create(value(title), value(name), expected.getProgress());
                     tripId = created.id;
@@ -238,33 +248,20 @@ public final class TeamSetupActivity extends LedgerActivity {
         roster = text(body, "", LedgerStyle.BODY, style.ink);
         roster.setLineSpacing(dp(LedgerStyle.ITEM_GAP), 1f);
         if (current.people() > 1) {
-            qr = new ImageView(this);
-            qr.setContentDescription("小队邀请二维码");
-            qr.setAdjustViewBounds(true);
-            qr.setMaxHeight(dp(248));
-            LinearLayout.LayoutParams codeSize = new LinearLayout.LayoutParams(-1, -2);
-            codeSize.topMargin = codeSize.bottomMargin = dp(LedgerStyle.CONTROL_GAP);
-            body.addView(qr, codeSize);
             showInvitation(current);
             button(body, "复制令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
         }
         ready = button(body, "开始记账", LedgerStyle.Action.PRIMARY, () -> { selectResult(); finish(); });
-        if (!pastPeers.isEmpty()) {
-            View divider = new View(this);
-            divider.setBackgroundColor(style.divider);
-            LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(-1, style.hairline());
-            divParams.topMargin = dp(16);
-            divParams.bottomMargin = dp(10);
-            body.addView(divider, divParams);
-            text(body, "历史同伴 · " + pastPeers.size() + " 位", LedgerStyle.LABEL, style.muted)
-                    .setTypeface(LedgerStyle.MEDIUM);
-            StringBuilder names = new StringBuilder();
-            for (int i = 0; i < pastPeers.size(); i++) {
-                LedgerStore.HistoricalPeer p = pastPeers.get(i);
-                if (i > 0) names.append("、");
-                names.append(p.name).append(p.synced ? "（曾同步）" : "");
-            }
-            text(body, names.toString(), LedgerStyle.CAPTION, style.ink);
+        List<CompanionProfiles.Profile> peers = profiles.list(false);
+        if (!peers.isEmpty()) {
+            TextView summary = text(body, "历史同伴 · " + peers.size() + " 位", LedgerStyle.LABEL, style.muted);
+            summary.setTypeface(LedgerStyle.MEDIUM);
+            summary.setPadding(0, dp(16), 0, 0);
+            List<String> names = new ArrayList<>();
+            for (CompanionProfiles.Profile peer : peers) names.add(peer.name);
+            TextView people = text(body, String.join("、", names), LedgerStyle.CAPTION, style.ink);
+            people.setMaxLines(2);
+            people.setEllipsize(TextUtils.TruncateAt.END);
             button(body, "再次组队", LedgerStyle.Action.OUTLINE, () -> {
                 transport.stop();
                 mode = CREATE;
@@ -274,62 +271,45 @@ public final class TeamSetupActivity extends LedgerActivity {
         }
     }
 
-    private void addHistoricalPeersPicker(List<LedgerStore.HistoricalPeer> peers) {
-        TextView heading = text(body, "历史同伴", LedgerStyle.CAPTION, style.muted);
-        heading.setTypeface(LedgerStyle.MEDIUM);
-        heading.setPadding(0, dp(6), 0, dp(6));
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        java.util.Set<String> chosen = new java.util.LinkedHashSet<>();
-        for (LedgerStore.HistoricalPeer peer : peers) {
-            TextView row = style.text(
-                    peer.name + " · " + peer.tripCount + " 次同行" + (peer.synced ? " · 曾同步" : ""),
-                    LedgerStyle.LABEL, style.ink);
-            row.setMinHeight(dp(44));
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(12), dp(8), dp(12), dp(8));
-            GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS);
-            selected.setStroke(Math.max(dp(1), Math.round(1.5f * getResources().getDisplayMetrics().density)), style.primary);
-            android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
-            bg.addState(new int[]{android.R.attr.state_selected}, selected);
-            bg.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.CONTROL_RADIUS));
-            row.setBackground(style.ripple(bg, LedgerStyle.CONTROL_RADIUS));
-            row.setFocusable(true);
-            row.setClickable(true);
-            LedgerStyle.pressFeedback(row);
-            row.setOnClickListener(v -> {
-                LedgerStyle.hapticTick(v);
-                boolean next = !chosen.contains(peer.deviceId);
-                if (next && chosen.size() >= Team.MAX_DEVICES - 1) {
-                    LedgerStyle.notice(this, "小队最多 " + Team.MAX_DEVICES + " 人（含本人）");
-                    return;
-                }
-                if (next) chosen.add(peer.deviceId);
-                else chosen.remove(peer.deviceId);
-                row.setSelected(next);
-                row.setTypeface(next ? LedgerStyle.MEDIUM : android.graphics.Typeface.DEFAULT);
-                int targetPeople = Math.max(1, Math.min(Team.MAX_DEVICES, 1 + chosen.size()));
-                if (expected != null) expected.setProgress(targetPeople);
-                if (title != null && value(title).isEmpty() && !chosen.isEmpty()) {
-                    List<String> selectedNames = new ArrayList<>();
-                    for (LedgerStore.HistoricalPeer p : peers) {
-                        if (chosen.contains(p.deviceId)) selectedNames.add(p.name);
-                    }
-                    title.setText("与 " + String.join("、", selectedNames) + " 的旅行");
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = dp(6);
-            list.addView(row, lp);
-        }
-        body.addView(list, new LinearLayout.LayoutParams(-1, -2));
-    }
-
     private void showInvitation(LedgerStore.Trip current) {
-        try {
-            String code = creator.invite(current);
-            qr.setImageBitmap(InviteQr.image(code, dp(280)));
-        } catch (Exception error) { text(body, "二维码生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning); }
+        String code;
+        try { code = creator.invite(current); }
+        catch (Exception error) {
+            text(body, "二维码生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning);
+            return;
+        }
+        int limit = dp(248);
+        ImageView qr = new ImageView(this) {
+            private int renderedSide;
+
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                // Size the box independently of the bitmap, including on the first layout.
+                int width = resolveSize(limit, widthSpec);
+                setMeasuredDimension(width, resolveSize(Math.min(width, limit), heightSpec));
+            }
+
+            @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+                super.onSizeChanged(w, h, oldW, oldH);
+                int side = Math.min(w, h);
+                if (side <= 0 || side == renderedSide) return;
+                renderedSide = side;
+                try {
+                    // Let the encoder choose integer-sized modules and retain its full quiet zone.
+                    Bitmap bitmap = InviteQr.image(code, side);
+                    bitmap.setDensity(Bitmap.DENSITY_NONE);
+                    setImageBitmap(bitmap);
+                    getDrawable().setFilterBitmap(false);
+                } catch (Exception error) {
+                    setVisibility(GONE);
+                    LedgerStyle.notice(TeamSetupActivity.this, "二维码生成失败，请使用令牌");
+                }
+            }
+        };
+        qr.setContentDescription("小队邀请二维码");
+        qr.setScaleType(ImageView.ScaleType.CENTER);
+        LinearLayout.LayoutParams codeSize = new LinearLayout.LayoutParams(-1, -2);
+        codeSize.topMargin = codeSize.bottomMargin = dp(LedgerStyle.CONTROL_GAP);
+        body.addView(qr, codeSize);
     }
 
     private void showTextInvite(LedgerStore.Trip current) {
@@ -340,7 +320,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         boolean copied = false;
         if (clipboard != null) try {
-            ClipData clip = ClipData.newPlainText("旅行账本令牌", code);
+            ClipData clip = ClipData.newPlainText(getString(R.string.tourtab_brand) + " 邀请令牌", code);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
             clip.getDescription().setExtras(extras);
@@ -426,26 +406,20 @@ public final class TeamSetupActivity extends LedgerActivity {
 
     private void readInvite(String code) {
         try {
-            preview = joiner.preview(code);
+            LedgerStore.Trip next = joiner.preview(code);
+            String draft = name != null && preview != null && preview.team.fingerprint.equals(next.team.fingerprint)
+                    ? name.getText().toString() : null;
+            preview = next;
             invitation = code;
             identity.removeAllViews();
             tripLabels(identity, preview);
             name = null;
+            nameConflict = null;
             seat = null;
             if (preview.team.openSeats) {
-                name = input(identity, "本人名称", 30);
+                addSelfName(identity, preview);
+                if (draft != null) name.setText(draft);
                 clearStatusOnEdit(name);
-                nameConflict = text(identity, "", LedgerStyle.LABEL, style.warning);
-                nameConflict.setVisibility(View.GONE);
-                name.addTextChangedListener(new TextWatcher() {
-                    @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
-                    @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                        String conflict = joiner.nameConflict(preview, value.toString());
-                        updateText(nameConflict, conflict);
-                        nameConflict.setVisibility(conflict.isEmpty() ? View.GONE : View.VISIBLE);
-                    }
-                    @Override public void afterTextChanged(Editable value) { }
-                });
             } else {
                 text(identity, "请选择本人名称", LedgerStyle.LABEL, style.muted);
                 String[] names = new String[preview.people() - 1];
@@ -475,8 +449,8 @@ public final class TeamSetupActivity extends LedgerActivity {
         try {
             String member;
             if (name != null) {
+                if (!validateSelfName(preview)) return;
                 member = value(name);
-                if (!joiner.nameConflict(preview, member).isEmpty()) return;
             } else {
                 int index = selected(seat);
                 if (index < 0) throw new IllegalArgumentException("请选择本人名称");
@@ -643,6 +617,58 @@ public final class TeamSetupActivity extends LedgerActivity {
         return field;
     }
 
+    private void addSelfName(LinearLayout parent, LedgerStore.Trip invite) {
+        name = input(parent, "本人名称", 30);
+        String lastSelf = store.lastSelfName();
+        if (selfNameError(lastSelf, invite).isEmpty()) name.setText(lastSelf);
+        nameConflict = text(parent, "", LedgerStyle.CAPTION, style.warning);
+        nameConflict.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        nameConflict.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> revealNameError());
+        TextView feedback = nameConflict;
+        name.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (s.length() > 0 || feedback.length() > 0)
+                    updateText(feedback, selfNameError(s.toString().trim(), invite));
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+    }
+
+    private String selfNameError(String input, LedgerStore.Trip invite) {
+        if (input.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)
+                || Character.getType(c) == Character.FORMAT)) return "请填写本人名称";
+        try {
+            Team.displayName(input);
+        } catch (IllegalArgumentException invalid) {
+            return "本人名称格式有误";
+        }
+        return invite == null ? "" : joiner.nameConflict(invite, input);
+    }
+
+    private boolean validateSelfName(LedgerStore.Trip invite) {
+        String problem = selfNameError(value(name), invite);
+        if (problem.isEmpty()) return true;
+        updateText(status, "");
+        updateText(nameConflict, problem);
+        EditText field = name;
+        field.requestFocus();
+        field.setSelection(field.length());
+        field.post(() -> {
+            if (field != name || !field.isAttachedToWindow() || nameConflict.getVisibility() != View.VISIBLE) return;
+            field.requestFocus();
+            revealNameError();
+            FormInput.showSystemKeyboard(field);
+        });
+        return false;
+    }
+
+    private void revealNameError() {
+        if (name == null || !name.hasFocus() || nameConflict == null || nameConflict.getVisibility() != View.VISIBLE) return;
+        name.requestRectangleOnScreen(new Rect(0, 0, name.getWidth(),
+                name.getHeight() + nameConflict.getHeight() + dp(LedgerStyle.ITEM_GAP)), true);
+    }
+
     private void clearStatusOnEdit(EditText field) {
         TextView feedback = status;
         field.addTextChangedListener(new TextWatcher() {
@@ -710,6 +736,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             @Override public void onProgressChanged(SeekBar slider, int people, boolean fromUser) {
                 value.setText(people + " 人");
                 slider.setContentDescription("小队人数，" + people + " 人，包括你");
+                if (fromUser && companions != null) companions.limitSelection(people - 1);
             }
             @Override public void onStartTrackingTouch(SeekBar slider) { }
             @Override public void onStopTrackingTouch(SeekBar slider) { }

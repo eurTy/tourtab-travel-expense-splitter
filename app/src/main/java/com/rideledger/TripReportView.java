@@ -22,10 +22,8 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,7 +44,6 @@ final class TripReportView {
     private static final int FULL = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MEMBER_TITLE_SIZE = 16;
-    private static final SimpleDateFormat SHORT_DATE = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
 
     private final Activity activity;
     private final LedgerStyle style;
@@ -164,6 +161,7 @@ final class TripReportView {
             LedgerStore.Event event = row.event;
             if (policy.excluded.contains(event.id) && "expense".equals(event.kind) &&
                     "shared".equals(event.data.optString("mode")) &&
+                    !policy.pausedAt(ExpenseTime.at(event)) &&
                     LedgerTotals.MemberPolicy.inRange(event, policy.mode, policy.effectiveAt, policy.firstId)) count++;
         }
         return count;
@@ -236,7 +234,14 @@ final class TripReportView {
                 if ("all_history".equals(policy.mode)) {
                     policyText = excluded == 0 ? "" : who + " 已排除 " + excluded + " 笔共同支出";
                 } else {
-                    policyText = who + " 自 " + SHORT_DATE.format(new Date(policy.effectiveAt)) + " 起参与分摊";
+                    String zone = "";
+                    for (LedgerReview.Row row : report.records) {
+                        if (row.id.equals(policy.firstId) && ExpenseTime.at(row.event) == policy.effectiveAt) {
+                            zone = ExpenseTime.zone(row.event.data);
+                            break;
+                        }
+                    }
+                    policyText = who + " 自 " + ExpenseTime.format(policy.effectiveAt, zone) + " 起参与分摊";
                     if (excluded > 0) policyText += "，另排除 " + excluded + " 笔";
                 }
                 if (!policyText.isEmpty()) caption(header, policyText, style.muted);
@@ -423,6 +428,7 @@ final class TripReportView {
             refreshShare.run();
         });
         LinearLayout card = style.sectionCard(body, "成员结算", mode);
+        if (report.projected) caption(card, "含预付，按消费时的成员预计分摊", style.muted);
         populateMemberRows(amounts, report, rows);
         card.addView(amounts, new LinearLayout.LayoutParams(FULL, WRAP));
         addRateSettingsRow(card, convert);

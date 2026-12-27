@@ -134,8 +134,14 @@ final class LedgerActions {
 
     LedgerStore.Event addExpense(LedgerStore.Trip trip, String payer, String code, String rawAmount, boolean personal,
                                  CustomSplit split, ExpensePayments payments, String note, ReceiptImage receipt) throws Exception {
-        return store.addExpense(trip.id, expenseData(trip, null, payer, code, rawAmount, personal,
-                split, payments, note), receipt);
+        return addExpense(trip, payer, code, rawAmount, personal, split, payments, note, receipt, 0L, "");
+    }
+
+    LedgerStore.Event addExpense(LedgerStore.Trip trip, String payer, String code, String rawAmount, boolean personal,
+                                 CustomSplit split, ExpensePayments payments, String note, ReceiptImage receipt,
+                                 long consumptionAt, String consumptionZone) throws Exception {
+        JSONObject data = expenseData(trip, null, payer, code, rawAmount, personal, split, payments, note);
+        return store.addExpense(trip.id, ExpenseTime.apply(data, consumptionAt, consumptionZone), receipt);
     }
 
     void receipt(LedgerStore.Trip trip, String eventId, ReceiptImage image) {
@@ -149,8 +155,16 @@ final class LedgerActions {
 
     void editExpense(LedgerStore.Trip trip, LedgerStore.Event original, String payer, String code,
                      String rawAmount, int splitMode, String[] inputs, ExpensePayments payments, String note) throws Exception {
+        editExpense(trip, original, payer, code, rawAmount, splitMode, inputs, payments, note,
+                ExpenseTime.selected(original.data), ExpenseTime.zone(original.data));
+    }
+
+    void editExpense(LedgerStore.Trip trip, LedgerStore.Event original, String payer, String code,
+                     String rawAmount, int splitMode, String[] inputs, ExpensePayments payments, String note,
+                     long consumptionAt, String consumptionZone) throws Exception {
         CustomSplit split = splitMode == 2 ? customSplit(trip, code, inputs) : null;
-        store.edit(original, expenseData(trip, original.data, payer, code, rawAmount, splitMode == 1, split, payments, note));
+        JSONObject data = expenseData(trip, original.data, payer, code, rawAmount, splitMode == 1, split, payments, note);
+        store.edit(original, ExpenseTime.apply(data, consumptionAt, consumptionZone));
     }
 
     private static JSONObject expenseData(LedgerStore.Trip trip, JSONObject old, String payer, String code,

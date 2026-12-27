@@ -205,7 +205,7 @@ final class BluetoothSync {
         Thread thread = new Thread(() -> {
             BluetoothServerSocket listening = null;
             try {
-                listening = adapter.listenUsingRfcommWithServiceRecord("RideLedger", SERVICE_UUID);
+                listening = adapter.listenUsingRfcommWithServiceRecord(context.getString(R.string.tourtab_brand), SERVICE_UUID);
                 synchronized (BluetoothSync.this) {
                     if (!active || !enabled() || epoch != generation) { listening.close(); return; }
                     server = listening;

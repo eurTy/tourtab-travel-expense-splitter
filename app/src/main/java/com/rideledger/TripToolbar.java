@@ -29,9 +29,10 @@ final class TripToolbar extends LinearLayout {
     }
 
     LinearLayout group(String title) {
-        LinearLayout list = new LinearLayout(getContext());
+        LinearLayout list = new ShapeTouch.Row(getContext());
         list.setOrientation(VERTICAL);
         style.panel(list, 19);
+        list.setClipToOutline(true);
         list.setPadding(0, style.dp(shortWindow ? 6 : 11), 0, style.dp(shortWindow ? 1 : 4));
         TextView heading = style.heading(title, labelSize - 2);
         heading.setTypeface(LedgerStyle.MEDIUM);

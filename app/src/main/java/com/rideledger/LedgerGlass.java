@@ -56,6 +56,8 @@ final class LedgerGlass extends Drawable {
         canvas.drawRoundRect(face, curve, curve, rim);
     }
 
+    int radiusPx() { return radius; }
+
     @Override public void getOutline(Outline outline) {
         outline.setRoundRect(getBounds(), radius);
         // A fully opaque outline makes HWUI omit a rectangle in the middle of the shadow.

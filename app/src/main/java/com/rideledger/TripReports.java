@@ -20,6 +20,7 @@ final class TripReports {
     private int reportRequest;
     private Dialog reportDialog;
     private String openTripId;
+    private String pendingTripId;
     private TripStatistics presented;
 
     TripReports(Activity activity, LedgerStore store, Executor reader, LedgerForms forms) {
@@ -52,12 +53,18 @@ final class TripReports {
         main.removeCallbacksAndMessages(null);
     }
 
-    void invalidatePendingReport() { reportRequest++; }
+    void invalidatePendingReport() {
+        reportRequest++;
+        pendingTripId = null;
+    }
+
+    String pendingTripId() { return pendingTripId; }
 
     String openTripId() { return openTripId; }
 
     void changed(String tripId) {
-        if (tripId != null && tripId.equals(openTripId) && foreground && reportDialog != null) {
+        if (tripId != null && foreground && (tripId.equals(pendingTripId)
+                || (tripId.equals(openTripId) && reportDialog != null))) {
             forms.invalidateReportSettlement(tripId);
             show(tripId);
         }
@@ -65,12 +72,15 @@ final class TripReports {
 
     void show(String tripId) {
         int request = ++reportRequest;
+        pendingTripId = tripId;
         String initialRates = presented == null ? null : presented.rates.id;
         reader.execute(() -> {
             try {
                 TripStatistics statistics = TripStatistics.load(activity, store, tripId);
                 main.post(() -> {
-                    if (!canShow(request) || statistics.sameSnapshot(presented)) return;
+                    if (!canShow(request)) return;
+                    pendingTripId = null;
+                    if (statistics.sameSnapshot(presented)) return;
                     if (initialRates != null && presented != null && !initialRates.equals(presented.rates.id)) {
                         // A local rate write completed while the reader was building an older report.
                         show(tripId);
@@ -81,8 +91,10 @@ final class TripReports {
                 });
             } catch (RuntimeException error) {
                 main.post(() -> {
-                    if (canShow(request))
+                    if (canShow(request)) {
+                        pendingTripId = null;
                         LedgerStyle.notice(activity, "报告读取失败，请重试");
+                    }
                 });
             }
         });

@@ -30,8 +30,10 @@ final class JournalSync {
         this.listener = listener;
     }
 
-    PeerProtocol.Result exchange(boolean initiator) throws Exception {
+    PeerProtocol.Result exchange(boolean initiator, boolean supportsExpenseTime) throws Exception {
         JournalWindow local = store.journalWindow(trip);
+        // Cover a new prepayment committed between admission and the journal cutoff.
+        TeamProtocol.requireDateSupport(store, trip.id, supportsExpenseTime);
         write("journal", point(local.tip).put("epoch", local.epoch));
         JSONObject offer = read("journal");
         String remoteEpoch = offer.getString("epoch");

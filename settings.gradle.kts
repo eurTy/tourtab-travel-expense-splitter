@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RideLedger"
+rootProject.name = "TourTab"
 include(":app")
 

@@ -34,6 +34,7 @@ import java.util.function.IntConsumer;
 /** Renders cash and split forms. LedgerActions is the only write entry point. */
 final class LedgerForms {
     private final Activity activity;
+    private final LedgerStore store;
     private final LedgerStyle style;
     private final LedgerActions ledgerActions;
     private final CurrencyHistory currencyHistory;
@@ -47,9 +48,10 @@ final class LedgerForms {
     private SettlementSheet settlementSheet;
     private PopupWindow historyPopup;
 
-    LedgerForms(Activity activity, LedgerActions ledgerActions, CurrencyHistory currencyHistory, NoteHistory noteHistory, ReceiptUi receipts,
+    LedgerForms(Activity activity, LedgerStore store, LedgerActions ledgerActions, CurrencyHistory currencyHistory, NoteHistory noteHistory, ReceiptUi receipts,
                 Executor readExecutor, Consumer<LedgerStore.Trip> saved, Consumer<Exception> showError) {
         this.activity = activity;
+        this.store = store;
         style = new LedgerStyle(activity);
         this.ledgerActions = ledgerActions;
         this.currencyHistory = currencyHistory;
@@ -137,6 +139,8 @@ final class LedgerForms {
             LedgerReview.Row candidate = LedgerReview.withFields(trip, record, versions.get(i));
             labels[i] = candidate.type + " · " + candidate.amount +
                     (candidate.received.isEmpty() ? "" : " → " + candidate.received) +
+                    (candidate.consumption.isEmpty() ? "" : "\n消费 " + candidate.consumption
+                            + " " + ExpenseTime.zone(candidate.event.data)) +
                     "\n" + candidate.people + (candidate.split.isEmpty() ? "" : "\n" + candidate.split);
         }
         chooseVersion("账目版本", labels, index -> chooseNoteVersion(trip, record, versions.get(index)));
@@ -237,6 +241,7 @@ final class LedgerForms {
         NoteInput noteInput = expenseNote(form, trip.id, data.optString("note"), true);
         EditText note = noteInput.field;
         View receipt = receipts.besideNote(noteInput.input, trip, record.id, record.receipt);
+        bindExpenseTime(noteInput, trip, ExpenseTime.selected(data), ExpenseTime.zone(data));
         View noteRow = (View) receipt.getParent();
         style.noteRow(noteRow);
         ((LinearLayout.LayoutParams) noteRow.getLayoutParams()).topMargin = dp(14);
@@ -327,8 +332,10 @@ final class LedgerForms {
             String rawCode = value(currency);
             String code = Money.code(multiple && mode != 2 && CurrencyHistory.valid(rawCode).isEmpty() ? initialCode : rawCode);
             ExpensePayments payments = multiple ? actual.read(code) : null;
+            long when = noteInput.consumptionAt();
+            String zone = noteInput.consumptionZone();
             return () -> {
-                ledgerActions.editExpense(trip, record.event, member, code, rawAmount, mode, values, payments, rawNote);
+                ledgerActions.editExpense(trip, record.event, member, code, rawAmount, mode, values, payments, rawNote, when, zone);
                 if (payments == null) currencyHistory.remember(trip.id, code, initialCode);
                 else for (String paidCode : payments.totalsByCurrency().keySet())
                     currencyHistory.remember(trip.id, paidCode, initialCode);
@@ -445,7 +452,8 @@ final class LedgerForms {
     interface SheetAction { void perform(Dialog dialog, Button confirm, Button cancel, TextView error); }
 
     private void showRecordForm(LedgerStore.Trip trip, LedgerReview.Row record, String title, View form, EditInput input) {
-        String subtitle = record == null ? null : record.type + "  ·  " + record.time;
+        String subtitle = record == null ? null : record.type + "  ·  "
+                + (record.consumption.isEmpty() ? "" : "付款 ") + record.time;
         showSheet(record == null ? title : "编辑记录", subtitle, form, "保存",
                 (dialog, confirm, cancel, error) -> submitForm(trip, dialog, confirm, cancel, input, error));
     }
@@ -731,6 +739,10 @@ final class LedgerForms {
         return field;
     }
 
+    void bindExpenseTime(NoteInput note, LedgerStore.Trip trip, long when, String zone) {
+        note.bindItinerary(store, trip, when, zone);
+    }
+
     NoteInput expenseNote(LinearLayout form, String tripId, String value, boolean multipleLines) {
         EditText field = new EditText(activity);
         field.setId(View.generateViewId());
@@ -901,7 +913,7 @@ final class LedgerForms {
         caption.setPadding(0, dp(3), 0, 0);
         EditText currency = new FormInput.CurrencyField(activity);
         // The whole capsule picks a currency. Keep the cursor and text selection usable in manual mode.
-        LinearLayout row = new LinearLayout(activity) {
+        LinearLayout row = new ShapeTouch.Row(activity) {
             @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event) {
                 return (!currency.hasFocus() && currency.isEnabled()) || super.onInterceptTouchEvent(event);
             }

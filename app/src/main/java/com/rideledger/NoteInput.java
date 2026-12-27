@@ -2,17 +2,21 @@ package com.rideledger;
 
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.text.Editable;
-import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ListPopupWindow;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.function.Supplier;
 
 /** Keeps the category control and note text within one underlined field. */
@@ -22,6 +26,12 @@ final class NoteInput {
     private final LedgerStyle style;
     private final Button categoryMenu;
     private final int fieldEndPadding;
+    private final Supplier<List<String>> history;
+    private long consumptionAt;
+    private String consumptionZone = "";
+    private TextView calendar;
+    private ItineraryStrip strip;
+    private ConsumptionSheet sheet;
     private ExpenseCategory category = ExpenseCategory.OTHER;
     private Runnable onCategoryChanged;
     private boolean categoryMenuVisible = true;
@@ -29,6 +39,7 @@ final class NoteInput {
     NoteInput(EditText field, LedgerStyle style, String rawNote, Supplier<List<String>> history) {
         this.field = field;
         this.style = style;
+        this.history = history;
         fieldEndPadding = field.getPaddingEnd();
         categoryMenu = style.button("", LedgerStyle.Action.QUIET, this::showCategories);
         categoryMenu.setTextSize(LedgerStyle.CAPTION);
@@ -45,7 +56,6 @@ final class NoteInput {
         input.addView(field, new FrameLayout.LayoutParams(-1, -2));
         input.addView(categoryMenu, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
         restore(rawNote);
-        attachHistory(history);
     }
 
     String value() {
@@ -56,6 +66,7 @@ final class NoteInput {
     void setEnabled(boolean enabled) {
         field.setEnabled(enabled);
         categoryMenu.setEnabled(enabled);
+        if (calendar != null) calendar.setEnabled(enabled);
     }
 
     void setOnCategoryChanged(Runnable listener) { onCategoryChanged = listener; }
@@ -105,48 +116,87 @@ final class NoteInput {
         });
     }
 
-    private void attachHistory(Supplier<List<String>> history) {
-        ListPopupWindow menu = new ListPopupWindow(field.getContext());
-        menu.setAnchorView(field);
-        menu.setModal(false);
-        menu.setInputMethodMode(ListPopupWindow.INPUT_METHOD_NEEDED);
-        menu.setBackgroundDrawable(style.menu());
-        menu.setVerticalOffset(style.dp(LedgerStyle.ITEM_GAP));
-        Runnable show = () -> {
-            if (!field.isEnabled() || !field.hasFocus() || !field.isAttachedToWindow() || menu.isShowing() ||
-                    field.length() != 0) return;
-            List<String> recent = new ArrayList<>(), labels = new ArrayList<>();
-            for (String note : history.get()) {
-                if (ExpenseCategory.details(note).isEmpty()) continue;
-                recent.add(note);
-                labels.add(ExpenseCategory.visibleNote(note));
-            }
-            if (recent.isEmpty()) return;
-            menu.setAdapter(style.options(labels, null, -1));
-            menu.setWidth(field.getWidth());
-            menu.setOnItemClickListener((parent, row, position, id) -> {
-                restore(recent.get(position));
-                menu.dismiss();
-            });
-            menu.show();
-            LedgerBlur.suggestions(menu.getListView(), field);
-        };
-        field.setOnFocusChangeListener((view, focused) -> {
-            if (focused) field.post(show);
-            else menu.dismiss();
-        });
-        field.setOnClickListener(view -> show.run());
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable text) { menu.dismiss(); }
-        });
+    void bindItinerary(LedgerStore store, LedgerStore.Trip trip, long when, String zone) {
+        LinearLayout row = (LinearLayout) input.getParent();
+        calendar = style.icon(R.drawable.ic_ledger_calendar, "消费时间", () -> openTime(null));
+        calendar.setMaxLines(2);
+        int textSize = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12,
+                field.getResources().getDisplayMetrics()));
+        calendar.setAutoSizeTextTypeUniformWithConfiguration(Math.min(style.dp(9), textSize - 1),
+                textSize, 1, TypedValue.COMPLEX_UNIT_PX);
+        calendar.setTypeface(LedgerStyle.MEDIUM);
+        calendar.setFontFeatureSettings("tnum");
+        calendar.setIncludeFontPadding(false);
+        calendar.setGravity(Gravity.CENTER);
+        row.addView(calendar, row.indexOfChild(input) + 1, new LinearLayout.LayoutParams(style.dp(48), style.dp(48)));
+        View camera = row.getChildAt(row.indexOfChild(calendar) + 1);
+        if (camera != null) ((LinearLayout.LayoutParams) camera.getLayoutParams()).setMarginStart(0);
+        setConsumptionTime(when, zone);
+        strip = new ItineraryStrip(this, style, store, trip.id, history);
+        input.addView(strip, new FrameLayout.LayoutParams(-1, style.dp(44), Gravity.CENTER_VERTICAL));
         field.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) { }
             @Override public void onViewDetachedFromWindow(View view) {
-                field.removeCallbacks(show);
-                menu.dismiss();
+                if (sheet != null) sheet.dismiss();
             }
         });
+    }
+
+    long consumptionAt() { return consumptionAt; }
+    void showWithSuggestions(View categories) { strip.categories = categories; }
+    String consumptionZone() { return consumptionZone; }
+
+    void setConsumptionTime(long when, String zone) {
+        consumptionAt = when;
+        consumptionZone = when == 0 ? "" : zone;
+        if (calendar == null) return;
+        if (when == 0) {
+            calendar.setForeground(field.getContext().getDrawable(R.drawable.ic_ledger_calendar));
+            calendar.setText("");
+            calendar.setContentDescription("消费时间");
+            calendar.setTooltipText("消费时间");
+        } else {
+            String date = ExpenseTime.format(when, zone);
+            calendar.setForeground(null);
+            calendar.setText(date.substring(5, 10).replace('-', '/') + "\n" + date.substring(11));
+            calendar.setContentDescription("消费时间 " + date + " " + zone);
+            calendar.setTooltipText("消费时间 " + date.substring(5));
+        }
+    }
+
+    private void openTime(ItinerarySuggestions.Stop pending) {
+        FormInput.hideSystemKeyboard(field);
+        sheet = new ConsumptionSheet(field.getContext(), style, consumptionAt, consumptionZone, pending,
+                (when, zone) -> {
+                    setConsumptionTime(when, zone);
+                    if (pending != null) fill(pending.place);
+                });
+    }
+
+    void chooseStop(ItinerarySuggestions.Stop stop) {
+        if (stop.confirmDate) {
+            openTime(stop);
+            return;
+        }
+        ZoneId zone = TimeZone.getTimeZone(stop.zone).toZoneId();
+        long now = System.currentTimeMillis();
+        LocalTime time = Instant.ofEpochMilli(now).atZone(zone).toLocalTime().withSecond(0).withNano(0);
+        long millis = ConsumptionSheet.resolve(stop.day, time, false, zone, consumptionAt, now);
+        if (millis <= 0 || millis > 253402300799999L) {
+            openTime(stop);
+            return;
+        }
+        setConsumptionTime(millis, stop.zone);
+        fill(stop.place);
+    }
+
+    void chooseNote(String raw) {
+        if (category == ExpenseCategory.OTHER) restore(raw);
+        else fill(ExpenseCategory.details(raw));
+    }
+
+    private void fill(String text) {
+        field.setText(text);
+        field.setSelection(field.length());
     }
 }

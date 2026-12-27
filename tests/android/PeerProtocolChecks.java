@@ -431,6 +431,6 @@ final class PeerProtocolChecks {
         @Override public File getDatabasePath(String name){return super.getDatabasePath(prefix+name);}
         @Override public SQLiteDatabase openOrCreateDatabase(String name,int mode,SQLiteDatabase.CursorFactory factory){return super.openOrCreateDatabase(prefix+name,mode,factory);}
         @Override public SQLiteDatabase openOrCreateDatabase(String name,int mode,SQLiteDatabase.CursorFactory factory,DatabaseErrorHandler handler){return super.openOrCreateDatabase(prefix+name,mode,factory,handler);}
-        void cleanup(){super.deleteDatabase(prefix+"ride_ledger.db");for(String name:new String[]{"cloud","nearby","peer_checkpoints"})super.getSharedPreferences(prefix+name,0).edit().clear().commit();}
+        void cleanup(){super.deleteDatabase(prefix+"ride_ledger.db");for(String name:new String[]{"cloud","nearby","peer_checkpoints","companion_defaults"})super.getSharedPreferences(prefix+name,0).edit().clear().commit();}
     }
 }

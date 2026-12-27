@@ -7,7 +7,7 @@ import java.util.List;
 
 /** Local, per-trip shortcuts. Notes enter the shared ledger only when saved as an expense. */
 final class NoteHistory {
-    private static final int LIMIT = 5;
+    static final int LIMIT = 5;
     private final SharedPreferences prefs;
 
     NoteHistory(SharedPreferences prefs) { this.prefs = prefs; }
