@@ -24,16 +24,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -62,11 +57,10 @@ public final class MainActivity extends LedgerActivity {
     private SyncDetailsDialog syncDetails;
     private TeamTransportAdapter teamTransport;
     private final Set<String> shownSyncPeers = new HashSet<>();
-    private Map<String, String> renderedSeatNames = Collections.emptyMap();
+    private LedgerStore.Trip renderedTrip;
     private boolean started, awaitingEnrollment, renderedReleased;
     private SharedPreferences uiPrefs;
     private CurrencyHistory currencyHistory;
-    private NoteHistory noteHistory;
     private TripReports tripReports;
     private String restoredReportTripId;
     private LedgerForms forms;
@@ -114,6 +108,14 @@ public final class MainActivity extends LedgerActivity {
             }
         });
         uiPrefs = getSharedPreferences("ui", MODE_PRIVATE);
+        // Older builds kept a separate copy of recent notes. Leave drafts and ledger entries intact.
+        if (!uiPrefs.getBoolean("note_shortcuts_removed", false)) {
+            SharedPreferences.Editor cleanup = uiPrefs.edit();
+            for (String key : uiPrefs.getAll().keySet()) {
+                if (key.startsWith("quick_notes:")) cleanup.remove(key);
+            }
+            cleanup.putBoolean("note_shortcuts_removed", true).apply();
+        }
         reviewReader.execute(() -> {
             try {
                 if (store.migrateLocalRates(uiPrefs)) runOnUiThread(() -> {
@@ -124,8 +126,7 @@ public final class MainActivity extends LedgerActivity {
             } catch (RuntimeException error) { SyncLog.write(this, SyncLog.Event.UI_REFRESH, error); }
         });
         currencyHistory = new CurrencyHistory(uiPrefs, store);
-        noteHistory = new NoteHistory(uiPrefs);
-        forms = new LedgerForms(this, store, ledgerActions, currencyHistory, noteHistory, receipts, reviewReader,
+        forms = new LedgerForms(this, store, ledgerActions, currencyHistory, receipts, reviewReader,
                 trip -> afterSave(trip, false), this::error);
         tripReports = new TripReports(this, store, reviewReader, forms,
                 (trip, hasReceipts) -> backupCoordinator.chooseExportFormat(trip, hasReceipts));
@@ -150,7 +151,8 @@ public final class MainActivity extends LedgerActivity {
         SyncBackground.foregroundEntered(this);
         started = true;
         tripReports.start();
-        if (currentTripId != null && store.seatReleased(store.getTrip(currentTripId)) != renderedReleased) render();
+        LedgerStore.Trip current = currentTripId == null ? null : store.getTrip(currentTripId);
+        if (current != null && (store.seatReleased(current) != renderedReleased || seatsRemoved(current))) render();
         startSelectedSync();
         updateSync();
         if (reviewContent != null && currentTripId != null) refreshReview(currentTripId);
@@ -275,9 +277,11 @@ public final class MainActivity extends LedgerActivity {
 
     private void onSyncChanged(int count) {
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
-        boolean rosterChanged = trip != null && !trip.seatNames.equals(renderedSeatNames);
+        boolean fewerSeats = seatsRemoved(trip);
+        boolean rosterChanged = trip != null && (fewerSeats || renderedTrip == null ||
+                !trip.seatNames.equals(renderedTrip.seatNames));
         if ((count > 0 || rosterChanged) && tripReports != null) tripReports.changed(currentTripId);
-        if (trip != null && store.seatReleased(trip) != renderedReleased) {
+        if (trip != null && (store.seatReleased(trip) != renderedReleased || fewerSeats)) {
             render();
             startSelectedSync();
         } else if ((awaitingEnrollment && trip != null && store.teamReady(trip)) || (screen == TRIPS && rosterChanged)) {
@@ -285,7 +289,7 @@ public final class MainActivity extends LedgerActivity {
         } else {
             if (quickEntry != null && rosterChanged) {
                 quickEntry.updateRoster(trip);
-                renderedSeatNames = trip.seatNames;
+                renderedTrip = trip;
             }
             if (reviewContent != null && trip != null && (count > 0 || rosterChanged)) refreshReview(trip.id);
             if (reviewPanel != null) reviewPanel.confirmThrough(teamTransport.syncState().confirmedThrough);
@@ -374,9 +378,23 @@ public final class MainActivity extends LedgerActivity {
         syncDetails.update(peers, state.searching, reviewPanel == null ? 0 : reviewPanel.pendingReceipts());
     }
 
+    private boolean seatsRemoved(LedgerStore.Trip latest) {
+        return latest != null && renderedTrip != null && latest.id.equals(renderedTrip.id)
+                && latest.people() < renderedTrip.people();
+    }
+
     private void render() {
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
-        renderedSeatNames = trip == null ? Collections.emptyMap() : trip.seatNames;
+        if (seatsRemoved(trip)) {
+            // Remote deletions can leave the names unchanged. Preserve ordinary draft fields
+            // but discard allocations indexed by the previous layout, before rebuilding the form.
+            rememberQuickEntry();
+            quickEntry = null;
+            for (int slot = 0; slot < renderedTrip.people(); slot++) {
+                if (trip.indexOf(renderedTrip.member(slot)) < 0) removeDraftSeat(renderedTrip, slot);
+            }
+        }
+        renderedTrip = trip;
         renderedReleased = store.seatReleased(trip);
         if (trip == null) { currentTripId = null; screen = TRIPS; renderTrips(); }
         else if (screen == TRIPS) renderTrips();
@@ -646,8 +664,7 @@ public final class MainActivity extends LedgerActivity {
         LedgerStore.Trip current = currentTripId == null ? null : store.getTrip(currentTripId);
         LinearLayout storage = tools.group("备份与管理");
         tools.action(storage, R.drawable.ic_ledger_import, "导入备份", null, backupCoordinator::chooseImportBackup);
-        if (current != null && current.team != null && current.people() > 1 && store.teamReady(current) &&
-                current.team.issuer.equals(PeerIdentity.deviceId(this))) {
+        if (current != null && current.team != null && current.people() > 1 && store.teamReady(current)) {
             tools.action(storage, R.drawable.ic_ledger_seats, "管理席位", null, () -> manageSeats(current));
         }
         long photoBytes = current == null ? 0L : store.receipts.localPhotoBytes(current.id);
@@ -677,123 +694,37 @@ public final class MainActivity extends LedgerActivity {
         }
     }
 
-    private static String seatTitle(String name, int slot) {
-        String seat = "席位 " + (slot + 1);
-        return seat.equals(name) ? seat : name + "（" + seat + "）";
-    }
-
     private void manageSeats(LedgerStore.Trip trip) {
         try {
-            JSONArray seats = store.teamSeats(trip.id);
-            java.util.Set<Integer> occupiedSet = new HashSet<>();
-            for (int i = 0; i < seats.length(); i++) {
-                occupiedSet.add(seats.getJSONObject(i).optInt("seat", -1));
-            }
-            boolean hasOtherBound = seats.length() > 1;
-            List<Boolean> occupiedFlags = new ArrayList<>();
-            List<String> titles = new ArrayList<>();
-            List<String> labels = new ArrayList<>();
-            for (int slot = 0; slot < trip.people(); slot++) {
-                boolean occupied = occupiedSet.contains(slot);
-                String member = trip.member(slot);
-                String name = trip.nameOf(member);
-                LedgerTotals.MemberPolicy rule = store.memberPolicy(trip, member);
-                String state = rule != null && rule.paused() ? " · 已暂停平摊" : "";
-                occupiedFlags.add(occupied);
-                String status = slot == 0 ? "本人" : "已绑定";
-                if (slot > 0 && !occupied) {
-                    String reserved = store.reservedSeatName(trip, slot);
-                    if (!reserved.isEmpty()) name = reserved;
-                    status = reserved.isEmpty() ? "空闲" : "待接管";
+            new MemberSheet(this, style, store, store.getTrip(trip.id)) {
+                @Override void changed() {
+                    render();
+                    teamTransport.recordsChanged();
                 }
-                String title = seatTitle(name, slot);
-                titles.add(title);
-                labels.add((slot == 0 ? name : title) + " · " + status + state);
-            }
-            AlertDialog picker = new AlertDialog.Builder(this).setTitle("管理席位")
-                    .setItems(labels.toArray(new String[0]), (dialog, index) -> {
-                        int slot = index;
-                        String member = trip.member(slot);
-                        showSeatActions(trip, slot, member, titles.get(index), occupiedFlags.get(index), hasOtherBound);
-                    })
-                    .setNegativeButton("关闭", null).show();
-            style.alertActions(picker, LedgerStyle.Action.OUTLINE);
-        } catch (JSONException failure) {
-            error(failure);
-        }
+
+                @Override void edit(LedgerStore.Trip current, String member) {
+                    MidTripJoinSheet.show(MainActivity.this, store, current, member, () -> {
+                        toast("分摊起点已更新");
+                        changed();
+                    }, MainActivity.this::error);
+                }
+
+                @Override void release(LedgerStore.Trip current, int slot, String name, boolean occupied) {
+                    if (occupied) confirmReleaseSeat(current, slot, name);
+                    else confirmRemoveEmptySeat(current, slot, name);
+                }
+
+                @Override void failed(Exception failure) { error(failure); }
+            }.show();
+        } catch (Exception failure) { error(failure); }
     }
 
-    private void editMemberPolicy(LedgerStore.Trip trip, String member) {
-        MidTripJoinSheet.show(this, store, trip, member, () -> {
-            toast("分摊起点已更新");
-            render();
-            teamTransport.recordsChanged();
-        }, this::error);
-    }
-
-    private void showSeatActions(LedgerStore.Trip trip, int slot, String member, String label,
-                                 boolean occupied, boolean hasOtherBound) {
-        List<String> items = new ArrayList<>();
-        List<Runnable> handlers = new ArrayList<>();
-        LedgerTotals.MemberPolicy rule;
-        try {
-            rule = store.memberPolicy(trip, member);
-        } catch (JSONException failure) {
-            error(failure);
-            return;
-        }
-        items.add("分摊起点");
-        handlers.add(() -> editMemberPolicy(trip, member));
-        boolean paused = rule != null && rule.paused();
-        items.add(paused ? "恢复平摊" : "暂停平摊");
-        handlers.add(() -> confirmParticipation(trip, member, rule, !paused));
-        if (slot > 0 && occupied) {
-            items.add("释放席位");
-            handlers.add(() -> confirmReleaseSeat(trip, slot, label));
-        } else if (slot > 0) {
-            items.add("删除席位");
-            handlers.add(() -> confirmRemoveEmptySeat(trip, slot, label, hasOtherBound));
-        }
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(label)
-                .setItems(items.toArray(new String[0]), (d, which) -> handlers.get(which).run())
-                .setNegativeButton("取消", null).show();
-        style.alertActions(dialog, LedgerStyle.Action.OUTLINE);
-    }
-
-    private void confirmParticipation(LedgerStore.Trip trip, String member, LedgerTotals.MemberPolicy rule,
-                                      boolean leave) {
-        String name = trip.nameOf(member);
-        String action = leave ? "暂停" : "恢复";
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle(action + " " + name + " 的平摊？")
-                .setMessage(leave ? "即刻暂停全员平摊。保留历史账目及同步，仍可代付、还款和指定分摊。"
-                        : "即刻恢复全员平摊，暂停期间的支出不补摊。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton(action, (dialog, which) -> {
-                    try {
-                        store.setMemberPaused(trip, member, rule, leave);
-                        render();
-                        teamTransport.recordsChanged();
-                        toast(name + " 已" + action + "平摊");
-                    } catch (Exception failure) {
-                        error(failure);
-                    }
-                }).show();
-        style.alertActions(confirm, LedgerStyle.Action.PRIMARY);
-    }
-
-    private void confirmRemoveEmptySeat(LedgerStore.Trip trip, int seatIndex, String label, boolean hasOtherBound) {
-        if (hasOtherBound) {
-            AlertDialog notice = new AlertDialog.Builder(this).setTitle("无法删除席位")
-                    .setMessage("已有队友绑定设备，删除席位将中断同步。换机请在原席位选择「释放席位」。")
-                    .setPositiveButton("关闭", null).show();
-            style.alertActions(notice, LedgerStyle.Action.OUTLINE);
-            return;
-        }
+    private void confirmRemoveEmptySeat(LedgerStore.Trip trip, int seatIndex, String label) {
         boolean toSolo = trip.people() - 1 == 1;
         String detail = toSolo
                 ? "将转为单人账本。共同支出全部由本人承担，小队结算清零。总支出和现金余额不变。"
                 : "小队将减至 " + (trip.people() - 1) + " 人，共同支出按剩余成员的分摊规则重算。";
-        detail += "\n\n原邀请将失效，旧设备可能无法重新加入。换机请保留席位。";
+        detail += "\n\n换机请保留席位。删除后请使用最新邀请。";
         Bundle draft = quickDrafts.form(trip.id);
         if (draft != null && (draft.containsKey("shares") || draft.containsKey("payments")))
             detail += "\n草稿中的多人付款和自定义分摊需重新设置。";
@@ -806,19 +737,25 @@ public final class MainActivity extends LedgerActivity {
                             toast("账目保存中，请稍后重试");
                             return;
                         }
-                        store.removeEmptySeat(trip, seatIndex);
-                        quickDrafts.removeSeat(trip, seatIndex);
-                        String key = "payer:" + trip.id;
-                        if (uiPrefs.contains(key)) uiPrefs.edit().putString(key, QuickEntryDrafts.remapPayer(
-                                trip, seatIndex, uiPrefs.getString(key, trip.localPerson))).apply();
+                        LedgerStore.Trip updated = store.removeEmptySeat(trip, seatIndex);
+                        removeDraftSeat(trip, seatIndex);
+                        renderedTrip = updated;
                         toast(toSolo ? "已转为单人账本" : "席位已删除");
                         render();
                         startSelectedSync();
+                        teamTransport.recordsChanged();
                     } catch (Exception failure) {
                         error(failure);
                     }
                 }).show();
         style.alertActions(confirm, LedgerStyle.Action.DANGER);
+    }
+
+    private void removeDraftSeat(LedgerStore.Trip trip, int seatIndex) {
+        quickDrafts.removeSeat(trip, seatIndex);
+        String key = "payer:" + trip.id;
+        if (uiPrefs.contains(key)) uiPrefs.edit().putString(key, QuickEntryDrafts.remapPayer(
+                trip, seatIndex, uiPrefs.getString(key, trip.localPerson))).apply();
     }
 
     private void confirmReleaseSeat(LedgerStore.Trip trip, int seatIndex, String label) {
@@ -1026,7 +963,6 @@ public final class MainActivity extends LedgerActivity {
                             .remove("payer:" + trip.id).remove("mode:" + trip.id)
                             .remove("share:" + trip.id);
                     currencyHistory.clear(prefs, trip.id);
-                    noteHistory.clear(prefs, trip.id);
                     if (trip.id.equals(currentTripId)) {
                         List<LedgerStore.Trip> remaining = store.trips();
                         currentTripId = remaining.isEmpty() ? null : remaining.get(0).id;
@@ -1090,7 +1026,7 @@ public final class MainActivity extends LedgerActivity {
             return;
         }
 
-        quickEntry = new QuickEntryPanel(this, trip, uiPrefs, currencyHistory, noteHistory, ledgerActions, forms, receipts, quickDrafts,
+        quickEntry = new QuickEntryPanel(this, trip, uiPrefs, currencyHistory, ledgerActions, forms, receipts, quickDrafts,
                 () -> store.getTrip(trip.id), this::error);
         body.addView(quickEntry, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -1190,7 +1126,7 @@ public final class MainActivity extends LedgerActivity {
         int position = first == null ? 0 : reviewPanel.getFirstVisiblePosition();
         int offset = first == null ? 0 : first.getTop();
         long latest = Math.max(confirmed, teamTransport.syncState().confirmedThrough);
-        reviewPanel = new ReviewPanel(this, trip.name, trip.id, review, recordFilter, latest, true,
+        reviewPanel = new ReviewPanel(this, trip.name, review, recordFilter, latest,
                 previous == null ? "" : previous.spendingCurrency(), new ReviewPanel.Actions() {
             @Override public void filter(String key) { recordFilter = key; }
             @Override public void openAll() { openRecords(trip, review); }
@@ -1202,7 +1138,6 @@ public final class MainActivity extends LedgerActivity {
                 syncDetails.show();
                 updateSync();
             }
-            @Override public void convertSettlement() { forms.showSettlement(trip, review); }
             @Override public void openQuickEntry() {
                 previousTab = screen;
                 screen = QUICK;
@@ -1228,7 +1163,7 @@ public final class MainActivity extends LedgerActivity {
                 });
             }
         });
-        renderedSeatNames = trip.seatNames;
+        renderedTrip = trip;
         if (reviewContent.getChildCount() != 0) reviewContent.removeViewAt(0);
         reviewContent.addView(reviewPanel, 0, new FrameLayout.LayoutParams(-1, -1));
         if (first != null) reviewPanel.setSelectionFromTop(Math.min(position, reviewPanel.getCount() - 1), offset);

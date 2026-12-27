@@ -52,18 +52,15 @@ final class ReviewPanel extends ListView {
         void openAll();
         void reconnect();
         void showConnectionDetails();
-        void convertSettlement();
-        default void openQuickEntry() {}
+        void openQuickEntry();
     }
 
     private static final int PREVIEW_SIZE = 5;
-    private static final int EMPTY_STATE_TEXT_SIZE = 15;
     private static final int RECORD_RADIUS = LedgerStyle.CONTROL_RADIUS;
     private static final String[] KEYS = {"all", "expense", LedgerReview.CASH_FILTER, "exchange"};
     private static final String[] LABELS = {"全部", "支出", "入账", "换汇"};
 
     private final LedgerReview model;
-    private final boolean editable;
     private final LedgerStyle style;
     private final SimpleDateFormat checkTime = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
     private final Actions actions;
@@ -86,22 +83,12 @@ final class ReviewPanel extends ListView {
     private boolean canPullReconnect, pulling, pullArmed;
     private float pullStartY;
     private ValueAnimator pullReset;
-    ReviewPanel(Context context, String tripName, LedgerReview model, String initialFilter,
-                long confirmedThrough, boolean editable, Actions actions) {
-        this(context, tripName, model, initialFilter, confirmedThrough, editable, "", actions);
-    }
 
     ReviewPanel(Context context, String tripName, LedgerReview model, String initialFilter,
-                long confirmedThrough, boolean editable, String preferredCurrency, Actions actions) {
-        this(context, tripName, "", model, initialFilter, confirmedThrough, editable, preferredCurrency, actions);
-    }
-
-    ReviewPanel(Context context, String tripName, String tripId, LedgerReview model, String initialFilter,
-                long confirmedThrough, boolean editable, String preferredCurrency, Actions actions) {
+                long confirmedThrough, String preferredCurrency, Actions actions) {
         super(context);
         style = new LedgerStyle(context);
         this.model = model;
-        this.editable = editable;
         this.actions = actions;
         this.confirmedThrough = confirmedThrough;
         rateConfig = LedgerCurrencyRates.resolve(model.rates, model.spentMinor.keySet());
@@ -356,10 +343,10 @@ final class ReviewPanel extends ListView {
         int scale = Money.scale(cur);
         java.text.DecimalFormat format = currencyNumberFormat(scale);
         appendCashRow(content, null, cur, format, model.cashTotal.getOrDefault(cur, BigInteger.ZERO),
-                model.cashDeposits.getOrDefault(cur, BigInteger.ZERO));
+                model.cashInflows.getOrDefault(cur, BigInteger.ZERO));
         for (LedgerReview.Balance member : model.balances) {
             appendCashRow(content, member, cur, format, member.amounts.getOrDefault(cur, BigInteger.ZERO),
-                    member.deposits.getOrDefault(cur, BigInteger.ZERO));
+                    member.inflows.getOrDefault(cur, BigInteger.ZERO));
         }
     }
 
@@ -372,7 +359,7 @@ final class ReviewPanel extends ListView {
     }
 
     private void appendCashRow(LinearLayout content, LedgerReview.Balance member, String code,
-                               java.text.DecimalFormat format, BigInteger balance, BigInteger deposited) {
+                               java.text.DecimalFormat format, BigInteger balance, BigInteger inflows) {
         boolean team = member == null;
         int color = team ? getContext().getColor(R.color.ledger_cash_usage)
                 : LedgerCharts.memberColor(getContext(), member.seatIndex);
@@ -408,13 +395,14 @@ final class ReviewPanel extends ListView {
         header.setMinimumHeight(dp(26));
         block.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        float remaining = model.incomplete ? 0f : Math.max(0f, LedgerReview.cashRemainingRatio(deposited, balance));
+        float remaining = model.incomplete ? 0f : Math.max(0f, LedgerReview.cashRemainingRatio(inflows, balance));
         LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(team ? 7 : 4));
         track.topMargin = dp(6);
         block.addView(LedgerCharts.RatioBar.cashBalance(getContext(), style, color, remaining), track);
 
-        TextView figure = style.text(format.format(new BigDecimal(deposited, scale)), 11, style.muted);
-        figure.setContentDescription("累计入账 " + Money.format(deposited, code));
+        TextView figure = style.text(format.format(new BigDecimal(inflows, scale)), 11, style.muted);
+        figure.setContentDescription("累计流入 " + Money.format(inflows, code));
+        figure.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
         figure.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         figure.setIncludeFontPadding(false);
         figure.setMinimumHeight(dp(14));
@@ -510,30 +498,6 @@ final class ReviewPanel extends ListView {
     }
 
     int pendingReceipts() { return model.pendingReceipts; }
-
-    private void buildSettlement(LinearLayout card) {
-        if (model.financialConflict)
-            text(card, "账目待核对，暂按当前版本结算", LedgerStyle.CAPTION, style.warning);
-        if (model.settlement.isEmpty()) {
-            text(card, "已结清", EMPTY_STATE_TEXT_SIZE, style.muted);
-            return;
-        }
-        for (int i = 0; i < model.settlement.size(); i++) {
-            if (i > 0) style.divider(card);
-            LedgerSettlement.Debt debt = model.settlement.get(i);
-            TextView direction = text(card, debt.payer + " → " + debt.recipient, LedgerStyle.LABEL, style.muted);
-            direction.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
-            direction.setContentDescription(debt.payer + " 应还 " + debt.recipient);
-            direction.setPadding(0, dp(10), 0, 0);
-            ((LinearLayout.LayoutParams) direction.getLayoutParams()).bottomMargin = dp(2);
-            String amounts = String.join("　", debt.amounts).replace(' ', '\u00a0');
-            TextView amount = text(card, amounts, 17, style.title);
-            amount.setTypeface(amount.getTypeface(), Typeface.BOLD);
-            amount.setFontFeatureSettings("tnum");
-            amount.setText(style.styledMoney(amounts, 0.82f, 0.70f));
-            amount.setPadding(0, 0, 0, dp(8));
-        }
-    }
 
     /** Reuse the same four choices in the summary and the searchable list. */
     private final class RecordFilters extends SelectionTrack.Viewport {
@@ -639,7 +603,8 @@ final class ReviewPanel extends ListView {
             Button allRecords = style.button(model.records.size() > PREVIEW_SIZE ? "显示更多" : "查看全部",
                     LedgerStyle.Action.OUTLINE, actions::openAll);
             allRecords.setTextSize(LedgerStyle.LABEL);
-            LedgerIcon.trailing(allRecords, R.drawable.ic_ledger_next);
+            allRecords.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_ledger_next, 0);
+            allRecords.setCompoundDrawablePadding(dp(3));
             style.floatingAction(allRecords);
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
             size.gravity = Gravity.END;
@@ -890,7 +855,7 @@ final class ReviewPanel extends ListView {
 
         private void updateToolbar() {
             title.setText(selecting ? "已选 " + selected.size() + " 笔" : "全部记录");
-            more.setVisibility(editable && !selecting && !model.records.isEmpty() ? VISIBLE : GONE);
+            more.setVisibility(!selecting && !model.records.isEmpty() ? VISIBLE : GONE);
             exportButton.setVisibility(selecting ? GONE : VISIBLE);
             cancel.setVisibility(selecting ? VISIBLE : GONE);
             delete.setVisibility(selecting ? VISIBLE : GONE);
@@ -1132,7 +1097,7 @@ final class ReviewPanel extends ListView {
             actions.thumbnail(record, card.thumbnail);
         }
         card.setTag(record);
-        boolean canEdit = actionsEnabled && editable && LedgerRules.editable(record.event.kind);
+        boolean canEdit = actionsEnabled && LedgerRules.editable(record.event.kind);
         card.setOnClickListener(canEdit ? view -> actions.edit(record) : null);
         card.setClickable(canEdit);
         card.setFocusable(canEdit);

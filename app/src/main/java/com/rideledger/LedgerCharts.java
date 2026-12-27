@@ -346,7 +346,5 @@ final class LedgerCharts {
             if (animator != null) animator.cancel();
             super.onDetachedFromWindow();
         }
-
-        static void unused() { Color.alpha(0); }
     }
 }

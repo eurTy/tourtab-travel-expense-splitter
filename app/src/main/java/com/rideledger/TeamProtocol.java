@@ -48,7 +48,7 @@ final class TeamProtocol {
     }
 
     private static final String DOMAIN = "ride-ledger-team-session-1";
-    private static final int MAX_HANDSHAKE = 8192;
+    private static final int MAX_HANDSHAKE = 512 * 1024;
     private final LedgerStore store;
     private final LedgerStore.Trip trip;
     private final Team.Identity local;
@@ -147,7 +147,7 @@ final class TeamProtocol {
             return null; // A discovery request carries no ledger traffic.
         }
         Remote remote = inspect(offer, "offer", "");
-        // A peer can dial us before our own enrollment request reaches the organizer.
+        // A peer may dial us while this installation is still joining.
         // Close this inbound session without aborting the outbound enrollment.
         if (!store.teamReady(trip)) return null;
         KeyPair keys = ephemeral();
@@ -162,10 +162,10 @@ final class TeamProtocol {
         JSONObject decision = new JSONObject().put("kind", "admission");
         JSONObject grant = remote.grant;
         try {
+            if (store.wasReleased(trip, remote.device)) throw new Admission(Admission.Reason.RELEASED);
             applyAllocation(offer);
             requireDateSupport(store, trip.id, remote.expenseTime);
             if (grant == null) {
-                if (!trip.team.issuer.equals(local.deviceId)) throw new Admission("首次登记需与建队设备连通");
                 grant = store.enroll(trip, local, remote.device, remote.key, remote.member, remote.name);
                 decision.put("grant", grant);
                 if (store.allocation(trip) != null) enrolled.run();
@@ -173,7 +173,7 @@ final class TeamProtocol {
             store.acceptSeat(trip, grant, remote.device, remote.key, grant.getString("member"));
             if (store.acceptRoster(trip, offer.optJSONArray("roster"))) enrolled.run();
         } catch (Admission denied) {
-            // A released installation needs the issuer's signed update even on a rejected session.
+            // Propagate releases even on a rejected session.
             if (denied.reason == Admission.Reason.RELEASED) decision.put("allocation", store.allocation(trip));
             write(wire, session, decision.put("reason", denied.getMessage()).put("reasonCode", denied.reason.name()));
             throw denied;
@@ -203,7 +203,7 @@ final class TeamProtocol {
     private void attachRoster(JSONObject message) throws Exception {
         synchronized (store) {
             JSONObject allocation = store.allocation(trip);
-            if (trip.team.openSeats || allocation != null) message.put("roster", store.teamSeats(trip.id));
+            message.put("roster", store.teamSeats(trip.id));
             if (allocation != null) message.put("allocation", allocation);
         }
     }
@@ -236,7 +236,7 @@ final class TeamProtocol {
                 .put("grant", grant).put("journalCursor", 1).put("expenseTime", 1).put("receipts", receiptPhotos ? 2 : 1);
         if (listenerPort > 0) hello.put("callbackPort", listenerPort);
         if (trip.team.openSeats && grant == null) hello.put("name", trip.joinName);
-        if (grant != null && "offer".equals(kind)) attachRoster(hello);
+        if (grant != null && ("offer".equals(kind) || grant.has("by"))) attachRoster(hello);
         return hello;
     }
 
@@ -251,7 +251,14 @@ final class TeamProtocol {
         Team.publicKey(peer.key);
         Team.publicKey(peer.ephemeral);
         if (pending) Team.displayName(peer.name);
-        if (peer.grant != null) trip.team.verifyGrant(peer.grant, peer.device, peer.key, peer.member);
+        if (peer.grant != null) {
+            JSONObject known = store.seat(trip.id, peer.device);
+            if (known == null || !peer.key.equals(known.optString("key")) ||
+                    !peer.member.equals(known.optString("member")) ||
+                    !PeerWire.hash(known).equals(PeerWire.hash(peer.grant)))
+                TeamRoster.verifyPeer(trip.team, peer.grant, peer.device, peer.key, peer.member,
+                        message.optJSONObject("allocation"));
+        }
         return peer;
     }
 

@@ -17,7 +17,7 @@ final class SeatShrinkChecks {
         PeerProtocolChecks.Ctx context = new PeerProtocolChecks.Ctx(base);
         LedgerStore store = new LedgerStore(context);
         try {
-            reindex(store);
+            removeMiddle(store);
             rejectLoss(store);
             solo(store);
             pauseAndRestore(store);
@@ -91,7 +91,7 @@ final class SeatShrinkChecks {
         LedgerStore.Event awayAgain = store.add(id, "expense", shared(trip, "m1", 109));
         LedgerStore.Trip smaller = store.removeEmptySeat(trip, 1);
         LedgerStore.Summary s = store.summary(id);
-        LedgerTotals.MemberPolicy rule = s.memberPolicies.get("m2");
+        LedgerTotals.MemberPolicy rule = s.memberPolicies.get("m3");
         require(s.memberPolicies.size() == 1 && rule.paused() && rule.pauseCount() == 2
                 && rule.firstId.equals(skipped.id) && rule.excluded.contains(skipped.id)
                 && LedgerTotals.share(smaller, s, find(s, before.id), 1, "CNY") == 51
@@ -101,9 +101,10 @@ final class SeatShrinkChecks {
                 "shrink or repeated departure changed seat, start, exceptions or split");
         require(store.mergeStrict(id, store.eventsJson(id)) == 0, "pause failed strict replay");
 
-        LedgerStore.Trip asChen = new LedgerStore.Trip(id, smaller.name, "", "", smaller.secret, "m2", smaller.team);
+        LedgerStore.Trip asChen = new LedgerStore.Trip(id, smaller.name, "", "", smaller.secret, "m3",
+                smaller.team, smaller.joinName, smaller.seatNames, smaller.removed);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        LedgerBackup.write(out, new LedgerStore.Snapshot(asChen, store.events(id)));
+        LedgerBackup.write(out, new LedgerStore.Snapshot(asChen, store.snapshot(id).events));
         LedgerStore.Trip restored = store.importBackup(LedgerBackup.read(new ByteArrayInputStream(out.toByteArray())));
         LedgerTotals.MemberPolicy owner = store.memberPolicy(restored, "m1");
         require(owner.paused() && owner.pauses.equals(rule.pauses) && !owner.firstId.equals(skipped.id)
@@ -116,7 +117,7 @@ final class SeatShrinkChecks {
                 "restored organizer could not return without repaying old expenses");
     }
 
-    private static void reindex(LedgerStore store) throws Exception {
+    private static void removeMiddle(LedgerStore store) throws Exception {
         LedgerStore.Trip trip = store.createTeam("Reindex", Arrays.asList("Anna", "Ben", "Chen", "Dan"));
         String id = trip.id;
         LedgerStore.Event old = store.add(id, "expense", shared(trip, "m4", 49));
@@ -136,40 +137,60 @@ final class SeatShrinkChecks {
         store.add(id, "member_policy", rule("m2", old.id));
         store.add(id, "member_policy", rule("m3", old.id).put("excluded", new JSONArray().put(old.id).put(multi.id)));
         String epoch = store.journalWindow(trip).epoch;
+        String raw = store.eventsJson(id).toString();
         int count = store.events(id).size();
         LedgerStore.Trip next = store.removeEmptySeat(trip, 1);
         remapDraft(trip);
-        require(store.teamReady(next) && "Chen".equals(next.nameOf("m2")) && "Dan".equals(next.nameOf("m3")),
+        require(store.teamReady(next) && next.people() == 3 && next.indexOf("m2") < 0
+                        && "Chen".equals(next.nameOf("m3")) && "Dan".equals(next.nameOf("m4")),
                 "wrong survivors after deleting a middle seat");
-        require(!epoch.equals(store.journalWindow(next).epoch), "journal did not rotate");
-        require(store.events(id).size() == count - 1 && store.mergeStrict(id, store.eventsJson(id)) == 0,
-                "the complete rewritten journal failed strict replay");
+        require(epoch.equals(store.journalWindow(next).epoch) && trip.team.fingerprint.equals(next.team.fingerprint),
+                "removing a vacancy rotated the journal or invalidated invitations");
+        require(raw.equals(store.eventsJson(id).toString()) && store.snapshot(id).events.size() == count - 1
+                        && store.mergeStrict(id, new JSONArray(raw)) == 0,
+                "seat removal changed the wire log, retained a removed policy or prevented strict replay");
         LedgerStore.Summary summary = store.summary(id);
-        require(summary.memberPolicies.size() == 1 && summary.memberPolicies.containsKey("m2"),
+        require(summary.memberPolicies.size() == 1 && summary.memberPolicies.containsKey("m3"),
                 "policy now applies to the wrong person");
         LedgerStore.Event edited = find(summary, old.id), split = find(summary, multi.id);
-        require("m2".equals(edited.data.getString("payer")) && LedgerTotals.share(next, summary, edited, 0, "CNY") == 27 &&
+        require("m3".equals(edited.data.getString("payer")) && LedgerTotals.share(next, summary, edited, 0, "CNY") == 27 &&
                 LedgerTotals.share(next, summary, edited, 1, "CNY") == 0 &&
                 LedgerTotals.share(next, summary, edited, 2, "CNY") == 26, "edit or policy moved to another person");
-        require("m3".equals(split.data.getJSONArray("splitOrder").getString(0)) &&
-                "m3".equals(find(summary, custom.id).data.getJSONArray("splitOrder").getString(0)) &&
+        require("m4".equals(split.data.getJSONArray("splitOrder").getString(0)) &&
+                "m4".equals(find(summary, custom.id).data.getJSONArray("splitOrder").getString(0)) &&
                 LedgerTotals.share(next, summary, split, 2, "CNY") == 3 &&
                 LedgerTotals.share(next, summary, split, 2, "JPY") == 1 &&
                 LedgerTotals.share(next, summary, find(summary, custom.id), 1, "CNY") == 4,
                 "rounding order, currency or custom values lost");
-        require(summary.visible.size() == 6 && summary.teamCash.get("m3").get("USD") == 90L,
+        require(summary.visible.size() == 6 && summary.teamCash.get("m4").get("USD") == 90L,
                 "deleted records resurrected or exchange moved");
+        store.edit(split, new JSONObject(split.data.toString()).put("note", "edited after removal"));
+        summary = store.summary(id);
+        LedgerStore.Event revised = find(summary, multi.id);
+        require("m4".equals(revised.data.getJSONArray("splitOrder").getString(0)) &&
+                LedgerTotals.share(next, summary, revised, 2, "JPY") == 1,
+                "editing a sparse split changed the rounding order");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         LedgerBackup.write(bytes, store.snapshot(id));
         LedgerStore.Trip restored = store.importBackup(LedgerBackup.read(new ByteArrayInputStream(bytes.toByteArray())));
         LedgerStore.Summary replayed = store.summary(restored.id);
-        require(replayed.teamNet.equals(summary.teamNet) && replayed.teamCash.equals(summary.teamCash) &&
-                replayed.visible.size() == summary.visible.size(), "backup changed the shrunken team");
+        require(replayed.visible.size() == summary.visible.size() && restored.people() == next.people()
+                        && replayed.teamNet.size() == summary.teamNet.size()
+                        && replayed.teamCash.size() == summary.teamCash.size(),
+                "backup changed the shrunken team");
+        for (int i = 0; i < next.people(); i++) {
+            String member = next.member(i);
+            String copy = restored.member(restored.team.names.indexOf(next.nameOf(member)));
+            require(java.util.Objects.equals(replayed.teamNet.get(copy), summary.teamNet.get(member))
+                            && java.util.Objects.equals(replayed.teamCash.get(copy), summary.teamCash.get(member)),
+                    "backup reassigned a surviving member's debt or cash");
+        }
         try {
             store.removeEmptySeat(trip, 1);
             throw new AssertionError("stale team accepted");
         } catch (IllegalArgumentException expected) {
-            require(next.team.fingerprint.equals(store.getTrip(id).team.fingerprint), "stale removal altered the team");
+            require(next.team.fingerprint.equals(store.getTrip(id).team.fingerprint)
+                    && next.removed == store.getTrip(id).removed, "stale removal altered the team");
         }
     }
 
@@ -188,7 +209,7 @@ final class SeatShrinkChecks {
         Bundle restored = drafts.form(trip.id);
         require("23.46".equals(restored.getString("amount")) && "train".equals(restored.getString("note")) &&
                 "CNY".equals(restored.getString("currency")) && "receipt".equals(drafts.photo(trip.id)) &&
-                "m3".equals(restored.getString("payer")) && "m1".equals(QuickEntryDrafts.remapPayer(trip, 1, "m2"))
+                "m4".equals(restored.getString("payer")) && "m1".equals(QuickEntryDrafts.remapPayer(trip, 1, "m2"))
                 && !restored.containsKey("shares") && !restored.containsKey("payments"), "stale seat in draft");
     }
 
@@ -219,7 +240,8 @@ final class SeatShrinkChecks {
 
     private static void solo(LedgerStore store) throws Exception {
         LedgerStore.Trip trip = store.createOpenTeam("Solo", "Anna", 2);
-        store.add(trip.id, "expense", shared(trip, "m1", 101));
+        LedgerStore.Event bill = store.add(trip.id, "expense", shared(trip, "m1", 101));
+        store.saveMemberPolicy(trip, null, rule("m1", bill.id));
         LedgerStore.Trip solo = store.removeEmptySeat(trip, 1);
         LedgerStore.Summary summary = store.summary(solo.id);
         require(solo.people() == 1 && "personal".equals(summary.visible.get(0).data.getString("mode")) &&

@@ -26,7 +26,7 @@ final class PeerSync {
     private final LedgerStore store;
     private final Context context;
     private final LedgerStore.Trip team;
-    private final String enrollmentPeer;
+    private final String inviterRoute;
     private final String deviceId;
     private final Listener listener;
     private final boolean startRadios;
@@ -42,7 +42,7 @@ final class PeerSync {
     private volatile ScheduledExecutorService timer;
     private volatile boolean running;
     private volatile boolean enrolled;
-    private boolean initialHistory;
+    private volatile boolean initialHistory;
     private long lastProgress;
     private int pendingNotification;
     private boolean notificationScheduled, receiptNotification;
@@ -93,7 +93,7 @@ final class PeerSync {
                 (endpoint, captured) -> outgoing(endpoint, captured, true), this::onSyncStatus);
         String discoveryId = team == null ? deviceId : TeamProtocol.routeId(team.team, deviceId);
         String scope = team == null ? "" : team.team.discoveryScope();
-        enrollmentPeer = team == null ? "" : TeamProtocol.routeId(team.team, team.team.issuer);
+        inviterRoute = team == null ? "" : TeamProtocol.routeId(team.team, store.inviterDevice(team));
         radios = new PeerRadios(context, team, deviceId, discoveryId, scope, new PeerRadios.Events() {
             @Override public void found(PeerRoutePolicy.Endpoint endpoint) { offer(endpoint); }
             @Override public void lost(String key) { lose(key); }
@@ -114,6 +114,7 @@ final class PeerSync {
         }
         running = true; epoch++; pending = true;
         enrolled = team == null || store.teamReady(team);
+        admissionFailure = null;
         initialHistory = false;
         lastProgress = 0;
         discoveryStarted = SystemClock.elapsedRealtime();
@@ -127,7 +128,7 @@ final class PeerSync {
     }
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (!running || engine != null && enrolled) return;
+            if (!running || engine != null && (enrolled || admissionFailure != null)) return;
             long now = SystemClock.elapsedRealtime();
             if (startRadios && team == null && now - lastBluetoothRefresh >= 10000) {
                 lastBluetoothRefresh = now;
@@ -140,14 +141,15 @@ final class PeerSync {
             if (team == null) ready = routes.ready(urgent);
             else {
                 int maximumRank = (int) Math.min(2, (now - discoveryStarted) / PeerRoutePolicy.ENROLLMENT_STAGE_MILLIS);
-                ready = routes.readyForEnrollment(current, enrollmentPeer, maximumRank);
+                ready = routes.readyForEnrollment(current, inviterRoute, maximumRank);
             }
             for (PeerRoutePolicy.Endpoint endpoint : ready) outgoing(endpoint, current, false);
             main.removeCallbacks(this);
             if (team == null) {
                 main.postDelayed(this, 2000);
             } else {
-                long wake = routes.nextEnrollmentWake(enrollmentPeer, discoveryStarted);
+                // Use the same instant as maximumRank so a boundary crossed here cannot lose a wakeup.
+                long wake = routes.nextEnrollmentWake(inviterRoute, discoveryStarted, now);
                 if (wake != Long.MAX_VALUE) main.postDelayed(this, Math.max(1, wake - now));
             }
         }
@@ -240,7 +242,7 @@ final class PeerSync {
                     PeerConnection channel = connection;
                     if (team == null) legacy = new PeerProtocol(store, deviceId, callbacks);
                     PeerProtocol.Result result = legacy == null
-                            ? teamProtocol(callbacks, generation, connection.listenerPort, endpoint.channel,
+                            ? teamProtocol(callbacks, generation, connection.listenerPort, endpoint.channel, transfer,
                                     admission ? () -> channel.watch(watchdog) : () -> { }).exchange(connection.wire(), endpoint.peerId)
                             : legacy.exchange(connection.wire(), endpoint.modern);
                     if (!running || epoch != generation) return;
@@ -308,7 +310,7 @@ final class PeerSync {
                         }
                     });
                     if (team == null) legacy = new PeerProtocol(store, deviceId, callbacks);
-                    PeerProtocol.Result result = legacy == null ? teamProtocol(callbacks, generation, peer.listenerPort, channel, () -> { }).accept(peer.wire())
+                    PeerProtocol.Result result = legacy == null ? teamProtocol(callbacks, generation, peer.listenerPort, channel, transfer, () -> { }).accept(peer.wire())
                             : legacy.accept(peer.wire());
                     if (result == null || !running || epoch != generation) return;
                     if (!result.complete) {
@@ -357,9 +359,12 @@ final class PeerSync {
         return team == null ? null : connection.callbackEndpoint(TeamProtocol.routeId(team.team, result.remoteId), result.callbackPort);
     }
     private TeamProtocol teamProtocol(PeerProtocol.Listener callbacks, int generation, int listenerPort,
-                                      PeerRoutePolicy.Channel channel, Runnable admitted) throws Exception {
+                                      PeerRoutePolicy.Channel channel, Transfer transfer, Runnable admitted) throws Exception {
         return new TeamProtocol(store, team, Team.Identity.load(context), callbacks, () -> {
             admitted.run();
+            // Coalesce the roster and any ledger batches into one relay revision.
+            // sessionFinished marks the source confirmed before scheduling other peers.
+            if (enrolled) transfer.stored = true;
             onMain(generation, () -> {
                 if (store.seatReleased(team)) {
                     enrolled = false;
@@ -370,7 +375,6 @@ final class PeerSync {
                     return;
                 }
                 if (!enrolled) syncNow();
-                else engine.rosterChanged();
                 notifyChange(0);
             });
         }, listenerPort, channel == PeerRoutePolicy.Channel.WIFI || channel == PeerRoutePolicy.Channel.HOTSPOT);
@@ -409,7 +413,8 @@ final class PeerSync {
                            PeerProtocol.Result result, long captured, boolean ledgerSync, Transfer transfer) {
         if (engine != null) {
             if (result.receiptError != null) SyncLog.write(context, SyncLog.Event.valueOf(channel.name()), result.receiptError);
-            if (result.durable && team.team.issuer.equals(result.remoteId)) initialHistory = true;
+            // TeamProtocol has verified the remote seat and committed the journal by this point.
+            if (result.complete && result.authenticated && result.durable) initialHistory = true;
             if (enrolled) engine.complete(endpoint, channel, result, ledgerSync ? captured : -1);
             if (!background && enrolled && result.durable && result.receiptError == null) {
                 boolean exchanged = result.sent > 0 || result.added > 0 || transfer.receiptsChanged;
@@ -428,14 +433,23 @@ final class PeerSync {
     private void failed(PeerRoutePolicy.Channel channel, Exception error, int received) {
         if (team != null) {
             SyncLog.write(context, SyncLog.Event.valueOf(channel.name()), error);
-            if (!enrolled && error instanceof TeamProtocol.Admission) {
-                summary = error.getMessage();
-                admissionFailure = (TeamProtocol.Admission) error;
+            if (!enrolled && error instanceof TeamProtocol.Admission && admissionFailure == null) {
+                TeamProtocol.Admission denied = (TeamProtocol.Admission) error;
+                if (!unavailableRegistrar(denied)) {
+                    summary = denied.getMessage();
+                    admissionFailure = denied;
+                }
             }
         } else summary = "本机记录保留 · " + (received > 0 ? "已收到 " + received + " 笔，确认待重试" :
                 channel == PeerRoutePolicy.Channel.WIFI && radios.legacyBluetoothEnabled() ? "热点待连接，自动尝试蓝牙" : "等待同伴，连接恢复后自动补传");
-        if (engine == null || !enrolled) request(true);
+        if (engine == null || !enrolled && admissionFailure == null) request(true);
         notifyChange(0);
+    }
+    // Pending phones and older non-organizers may advertise the trip but cannot register us.
+    // All actual seat and name decisions must reach the UI without redialing another member.
+    static boolean unavailableRegistrar(TeamProtocol.Admission denied) {
+        return denied.reason == TeamProtocol.Admission.Reason.OTHER &&
+                ("等待同伴完成首次登记".equals(denied.getMessage()) || "首次登记需与建队设备连通".equals(denied.getMessage()));
     }
     private void onMain(int generation, Runnable action) {
         if (Looper.myLooper() == main.getLooper()) {
@@ -466,7 +480,7 @@ final class PeerSync {
         return latest;
     }
     TeamProtocol.Admission admissionFailure() { return enrolled ? null : admissionFailure; }
-    boolean enrollingNearby() { return !enrollmentPeer.isEmpty() && routes.busy(enrollmentPeer); }
+    boolean enrollingNearby() { return team != null && routes.enrolling(); }
     private void closeChannel(PeerRoutePolicy.Channel channel) {
         for (Map.Entry<PeerConnection, PeerRoutePolicy.Channel> item : connections.entrySet())
             if (item.getValue() == channel) item.getKey().close();

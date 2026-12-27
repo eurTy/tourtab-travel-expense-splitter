@@ -86,8 +86,6 @@ final class PaymentSplitSheet {
         }
     }
 
-    void show() { show(null); }
-
     void show(Runnable onDismiss) {
         if (dialog != null && dialog.isShowing()) return;
         String title = sheetMode == Mode.MULTI_PAYER ? "多人付款" : "手动分摊";
@@ -184,9 +182,7 @@ final class PaymentSplitSheet {
     }
 
     private LedgerActions.CustomSplit readSplit() throws Exception {
-        String[] values = new String[shares.length];
-        for (int i = 0; i < shares.length; i++) values[i] = shares[i].getText().toString();
-        return LedgerActions.customSplit(trip, splitCurrency, values);
+        return LedgerActions.customSplit(trip, splitCurrency, LedgerForms.splitValues(shares));
     }
 
     private String memberName(String member) {

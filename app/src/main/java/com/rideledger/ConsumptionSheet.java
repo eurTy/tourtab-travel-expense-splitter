@@ -35,14 +35,13 @@ final class ConsumptionSheet {
     private int preferredDay;
 
     ConsumptionSheet(Context context, LedgerStyle style, long selected, String savedZone,
-                     ItinerarySuggestions.Stop stop, BiConsumer<Long, String> apply) {
+                     BiConsumer<Long, String> apply) {
         this.style = style;
-        zoneName = stop != null ? stop.zone : selected > 0 ? savedZone : TimeZone.getDefault().getID();
+        zoneName = selected > 0 ? savedZone : TimeZone.getDefault().getID();
         zone = TimeZone.getTimeZone(zoneName).toZoneId();
         ZonedDateTime initial = selected == 0 ? ZonedDateTime.now(zone) : Instant.ofEpochMilli(selected).atZone(zone);
-        day = stop != null ? stop.day : initial.toLocalDate();
+        day = initial.toLocalDate();
         preferredDay = day.getDayOfMonth();
-        dateEdited = stop != null;
         time = initial.toLocalTime().withSecond(0).withNano(0);
 
         dialog = new Dialog(context, R.style.LedgerSheetHost);
@@ -62,8 +61,8 @@ final class ConsumptionSheet {
         size.gravity = Gravity.CENTER_HORIZONTAL;
         body.addView(handle, size);
 
-        TextView title = style.heading(stop == null ? "消费时间" : stop.place + " · 确认日期", 16);
-        if (selected > 0 && stop == null) {
+        TextView title = style.heading("消费时间", 16);
+        if (selected > 0) {
             Button clear = style.button("清除", LedgerStyle.Action.QUIET, () -> {
                 apply.accept(0L, "");
                 dialog.dismiss();

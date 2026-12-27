@@ -1,61 +1,78 @@
 package com.rideledger;
 
-import android.content.res.ColorStateList;
-import android.graphics.Typeface;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
+import android.view.ViewParent;
 import android.widget.EditText;
-import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.LinearLayout.LayoutParams;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.time.Instant;
-import java.time.LocalTime;
-import java.time.ZoneId;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.TimeZone;
-import java.util.function.Supplier;
-
-/** Keeps the category control and note text within one underlined field. */
+/** Manual expense note, with a separate category row and an explicit time picker. */
 final class NoteInput {
     final EditText field;
-    final FrameLayout input;
+    final HorizontalScrollView categoryScroll;
+    private final LinearLayout categoryChips;
     private final LedgerStyle style;
-    private final Button categoryMenu;
-    private final int fieldEndPadding;
-    private final Supplier<List<String>> history;
     private long consumptionAt;
     private String consumptionZone = "";
     private TextView calendar;
-    private ItineraryStrip strip;
     private ConsumptionSheet sheet;
-    private ExpenseCategory category = ExpenseCategory.OTHER;
-    private Runnable onCategoryChanged;
-    private boolean categoryMenuVisible = true;
+    private ExpenseCategory category;
 
-    NoteInput(EditText field, LedgerStyle style, String rawNote, Supplier<List<String>> history) {
+    NoteInput(EditText field, LedgerStyle style, String rawNote) {
         this.field = field;
         this.style = style;
-        this.history = history;
-        fieldEndPadding = field.getPaddingEnd();
-        categoryMenu = style.button("", LedgerStyle.Action.QUIET, this::showCategories);
-        categoryMenu.setTextSize(LedgerStyle.CAPTION);
-        categoryMenu.setTypeface(Typeface.DEFAULT);
-        categoryMenu.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
-                new int[]{style.hint, style.muted}));
-        int touch = style.dp(LedgerStyle.COMPACT_HEIGHT);
-        categoryMenu.setMinWidth(touch);
-        categoryMenu.setMinimumWidth(touch);
-        int inset = style.dp(LedgerStyle.ITEM_GAP);
-        categoryMenu.setPadding(inset, 0, inset, 0);
-        categoryMenu.setSingleLine(true);
-        input = new FrameLayout(field.getContext());
-        input.addView(field, new FrameLayout.LayoutParams(-1, -2));
-        input.addView(categoryMenu, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
-        restore(rawNote);
+        category = ExpenseCategory.explicit(rawNote);
+        field.setText(category == ExpenseCategory.OTHER ? rawNote : ExpenseCategory.details(rawNote));
+        field.setSelection(field.length());
+
+        categoryChips = new LinearLayout(field.getContext());
+        categoryChips.setOrientation(LinearLayout.HORIZONTAL);
+        categoryChips.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < ExpenseCategory.SHORTCUTS.size(); i++) {
+            ExpenseCategory choice = ExpenseCategory.SHORTCUTS.get(i);
+            TextView chip = style.text(choice.label, LedgerStyle.CAPTION, style.ink);
+            chip.setTypeface(LedgerStyle.MEDIUM);
+            chip.setGravity(Gravity.CENTER);
+            chip.setIncludeFontPadding(false);
+            chip.setSingleLine(true);
+            chip.setMinHeight(dp(LedgerStyle.CONTROL_HEIGHT));
+            chip.setMinWidth(dp(44));
+            chip.setCompoundDrawablesRelativeWithIntrinsicBounds(choice.iconRes, 0, 0, 0);
+            chip.setCompoundDrawablePadding(dp(5));
+            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(
+                    LedgerCharts.categoryColor(field.getContext(), choice)));
+            GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS);
+            selected.setStroke(Math.max(dp(1), Math.round(1.5f * field.getResources().getDisplayMetrics().density)), style.ink);
+            android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
+            faces.addState(new int[]{android.R.attr.state_selected}, selected);
+            faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
+            chip.setBackground(style.compactPill(faces));
+            chip.setPadding(dp(11), dp(4), dp(11), dp(4));
+            chip.setFocusable(true);
+            LedgerStyle.pressFeedback(chip);
+            chip.setTag(choice);
+            chip.setContentDescription("分类快捷选择，" + choice.label);
+            chip.setOnClickListener(v -> {
+                LedgerStyle.hapticTick(v);
+                category = category == choice ? ExpenseCategory.OTHER : choice;
+                updateCategoryChips();
+            });
+            LayoutParams chipParams = new LayoutParams(-2, -2);
+            if (i + 1 < ExpenseCategory.SHORTCUTS.size()) chipParams.setMarginEnd(dp(8));
+            categoryChips.addView(chip, chipParams);
+        }
+        categoryScroll = new HorizontalScrollView(field.getContext());
+        categoryScroll.setHorizontalScrollBarEnabled(false);
+        categoryScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        categoryScroll.addView(categoryChips, new HorizontalScrollView.LayoutParams(-2, -2));
+        updateCategoryChips();
     }
 
     String value() {
@@ -65,60 +82,50 @@ final class NoteInput {
 
     void setEnabled(boolean enabled) {
         field.setEnabled(enabled);
-        categoryMenu.setEnabled(enabled);
         if (calendar != null) calendar.setEnabled(enabled);
+        for (int i = 0; i < categoryChips.getChildCount(); i++) categoryChips.getChildAt(i).setEnabled(enabled);
     }
 
-    void setOnCategoryChanged(Runnable listener) { onCategoryChanged = listener; }
-    ExpenseCategory category() { return category; }
-
-    void toggleCategory(ExpenseCategory chosen) {
-        category = category == chosen ? ExpenseCategory.OTHER : chosen;
-        updateCategory();
+    void setCategoryTextSize(float size) {
+        for (int i = 0; i < categoryChips.getChildCount(); i++)
+            ((TextView) categoryChips.getChildAt(i)).setTextSize(size);
     }
 
-    void hideCategoryMenu() {
-        categoryMenuVisible = false;
-        categoryMenu.setVisibility(View.GONE);
-        field.setPaddingRelative(field.getPaddingStart(), field.getPaddingTop(),
-                fieldEndPadding, field.getPaddingBottom());
-    }
-
-    private void restore(String note) {
-        category = ExpenseCategory.explicit(note);
-        field.setText(category == ExpenseCategory.OTHER ? note : ExpenseCategory.details(note));
-        field.setSelection(field.getText().length());
-        updateCategory();
-    }
-
-    private void updateCategory() {
-        boolean selected = category != ExpenseCategory.OTHER;
-        categoryMenu.setText(selected ? category.label + " ⌄" : "分类 ⌄");
-        categoryMenu.setContentDescription(selected ? "备注分类，" + category.label : "选择备注分类");
-        categoryMenu.setSelected(selected);
-        int extraEnd = 0;
-        if (categoryMenuVisible) {
-            categoryMenu.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-            extraEnd = categoryMenu.getMeasuredWidth();
+    private void updateCategoryChips() {
+        for (int i = 0; i < categoryChips.getChildCount(); i++) {
+            TextView chip = (TextView) categoryChips.getChildAt(i);
+            boolean active = chip.getTag() == category;
+            chip.setSelected(active);
+            chip.setTextColor(style.ink);
+            chip.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
         }
-        field.setPaddingRelative(field.getPaddingStart(), field.getPaddingTop(),
-                fieldEndPadding + extraEnd, field.getPaddingBottom());
-        if (onCategoryChanged != null) onCategoryChanged.run();
     }
 
-    private void showCategories() {
-        List<String> choices = new ArrayList<>();
-        for (ExpenseCategory choice : ExpenseCategory.SHORTCUTS) choices.add(choice.label);
-        int selected = ExpenseCategory.SHORTCUTS.indexOf(category);
-        style.showChoices(categoryMenu, choices, selected, index -> {
-            category = index == selected ? ExpenseCategory.OTHER : ExpenseCategory.SHORTCUTS.get(index);
-            updateCategory();
-        });
+    void fitCategoryChips(int width) {
+        int count = categoryChips.getChildCount();
+        if (count == 0) return;
+        for (int i = 0; i < count; i++) {
+            TextView chip = (TextView) categoryChips.getChildAt(i);
+            width -= LedgerStyle.textWidth(chip) - chip.getPaddingLeft() - chip.getPaddingRight();
+        }
+        // Tighten gaps first on narrow screens. Large accessibility text can still scroll.
+        int gap = width >= 2 * count * dp(8) + (count - 1) * dp(8) ? dp(8) : dp(4);
+        int side = Math.max(dp(6), Math.min(dp(14), (width - (count - 1) * gap) / (2 * count)));
+        for (int i = 0; i < count; i++) {
+            View chip = categoryChips.getChildAt(i);
+            LayoutParams params = (LayoutParams) chip.getLayoutParams();
+            int margin = i + 1 < count ? gap : 0;
+            if (params.getMarginEnd() != margin) {
+                params.setMarginEnd(margin);
+                chip.setLayoutParams(params);
+            }
+            chip.setPadding(side, dp(4), side, dp(4));
+        }
     }
 
-    void bindItinerary(LedgerStore store, LedgerStore.Trip trip, long when, String zone) {
-        LinearLayout row = (LinearLayout) input.getParent();
-        calendar = style.icon(R.drawable.ic_ledger_calendar, "消费时间", () -> openTime(null));
+    void bindTime(long when, String zone) {
+        LinearLayout row = (LinearLayout) field.getParent();
+        calendar = style.icon(R.drawable.ic_ledger_calendar, "消费时间", this::openTime);
         calendar.setMaxLines(2);
         int textSize = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12,
                 field.getResources().getDisplayMetrics()));
@@ -128,28 +135,46 @@ final class NoteInput {
         calendar.setFontFeatureSettings("tnum");
         calendar.setIncludeFontPadding(false);
         calendar.setGravity(Gravity.CENTER);
-        row.addView(calendar, row.indexOfChild(input) + 1, new LinearLayout.LayoutParams(style.dp(48), style.dp(48)));
+        row.addView(calendar, row.indexOfChild(field) + 1, new LayoutParams(style.dp(48), style.dp(48)));
         View camera = row.getChildAt(row.indexOfChild(calendar) + 1);
-        if (camera != null) ((LinearLayout.LayoutParams) camera.getLayoutParams()).setMarginStart(0);
+        if (camera != null) ((LayoutParams) camera.getLayoutParams()).setMarginStart(0);
         setConsumptionTime(when, zone);
-        strip = new ItineraryStrip(this, style, store, trip.id, history);
-        input.addView(strip, new FrameLayout.LayoutParams(-1, style.dp(44), Gravity.CENTER_VERTICAL));
+        // Android scrolls to the caret. Keep the full row above the dock when the keyboard opens.
+        View.OnLayoutChangeListener reveal = (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (b - t >= oldB - oldT || !field.hasFocus()) return;
+            row.post(() -> {
+                if (!field.hasFocus() || !FormInput.keyboardVisible(field)) return;
+                int bottom = row.getHeight() + dp(8);
+                int withCategories = categoryScroll.getBottom() - row.getTop() + dp(8);
+                if (withCategories <= view.getHeight()) bottom = Math.max(bottom, withCategories);
+                row.requestRectangleOnScreen(new Rect(0, 0, row.getWidth(), bottom), true);
+            });
+        };
         field.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View view) { }
+            private ScrollView scroll;
+            @Override public void onViewAttachedToWindow(View view) {
+                for (ViewParent p = row.getParent(); p != null; p = p.getParent()) {
+                    if (p instanceof ScrollView) {
+                        scroll = (ScrollView) p;
+                        scroll.addOnLayoutChangeListener(reveal);
+                        break;
+                    }
+                }
+            }
             @Override public void onViewDetachedFromWindow(View view) {
+                if (scroll != null) scroll.removeOnLayoutChangeListener(reveal);
+                scroll = null;
                 if (sheet != null) sheet.dismiss();
             }
         });
     }
 
     long consumptionAt() { return consumptionAt; }
-    void showWithSuggestions(View categories) { strip.categories = categories; }
     String consumptionZone() { return consumptionZone; }
 
-    void setConsumptionTime(long when, String zone) {
+    private void setConsumptionTime(long when, String zone) {
         consumptionAt = when;
         consumptionZone = when == 0 ? "" : zone;
-        if (calendar == null) return;
         if (when == 0) {
             calendar.setForeground(field.getContext().getDrawable(R.drawable.ic_ledger_calendar));
             calendar.setText("");
@@ -164,39 +189,10 @@ final class NoteInput {
         }
     }
 
-    private void openTime(ItinerarySuggestions.Stop pending) {
+    private void openTime() {
         FormInput.hideSystemKeyboard(field);
-        sheet = new ConsumptionSheet(field.getContext(), style, consumptionAt, consumptionZone, pending,
-                (when, zone) -> {
-                    setConsumptionTime(when, zone);
-                    if (pending != null) fill(pending.place);
-                });
+        sheet = new ConsumptionSheet(field.getContext(), style, consumptionAt, consumptionZone, this::setConsumptionTime);
     }
 
-    void chooseStop(ItinerarySuggestions.Stop stop) {
-        if (stop.confirmDate) {
-            openTime(stop);
-            return;
-        }
-        ZoneId zone = TimeZone.getTimeZone(stop.zone).toZoneId();
-        long now = System.currentTimeMillis();
-        LocalTime time = Instant.ofEpochMilli(now).atZone(zone).toLocalTime().withSecond(0).withNano(0);
-        long millis = ConsumptionSheet.resolve(stop.day, time, false, zone, consumptionAt, now);
-        if (millis <= 0 || millis > 253402300799999L) {
-            openTime(stop);
-            return;
-        }
-        setConsumptionTime(millis, stop.zone);
-        fill(stop.place);
-    }
-
-    void chooseNote(String raw) {
-        if (category == ExpenseCategory.OTHER) restore(raw);
-        else fill(ExpenseCategory.details(raw));
-    }
-
-    private void fill(String text) {
-        field.setText(text);
-        field.setSelection(field.length());
-    }
+    private int dp(int value) { return style.dp(value); }
 }

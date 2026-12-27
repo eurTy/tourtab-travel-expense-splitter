@@ -193,6 +193,75 @@ final class PeerProtocolChecks {
             policy.failure("hotspot:issuer");
             require(policy.readyForEnrollment(1, issuer, 2).get(0).channel == PeerRoutePolicy.Channel.BLUETOOTH, "Bluetooth was not third");
         });
+        sink.check("routes: one enrollment at a time, inviter first, fallback after failure or discovery loss", () -> {
+            AtomicLong clock = new AtomicLong(1000);
+            long start = clock.get(), step = PeerRoutePolicy.ENROLLMENT_STAGE_MILLIS;
+            PeerRoutePolicy policy = new PeerRoutePolicy(clock::get);
+            String inviter = UUID.randomUUID().toString(), member = UUID.randomUUID().toString();
+            PeerRoutePolicy.Endpoint wifi = endpoint("wifi:member", PeerRoutePolicy.Channel.WIFI, member);
+            PeerRoutePolicy.Endpoint bt = endpoint("bluetooth:inviter", PeerRoutePolicy.Channel.BLUETOOTH, inviter);
+            policy.offer(endpoint("wifi:unknown", PeerRoutePolicy.Channel.WIFI, ""));
+            policy.offer(wifi);
+            require(policy.readyForEnrollment(0, inviter, 0).isEmpty() &&
+                    policy.nextEnrollmentWake(inviter, start, clock.get()) == start + step, "no inviter discovery window");
+            clock.addAndGet(step);
+            policy.offer(bt);
+            require(policy.readyForEnrollment(0, inviter, 1).isEmpty() &&
+                    policy.nextEnrollmentWake(inviter, start, clock.get()) == start + 2 * step, "known inviter was skipped");
+            clock.addAndGet(step);
+            require(policy.readyForEnrollment(0, inviter, 2).equals(Arrays.asList(bt)), "inviter was not preferred");
+            policy.remove(bt.key);
+            require(policy.enrolling() && policy.readyForEnrollment(1, inviter, 2).isEmpty() &&
+                    policy.nextEnrollmentWake(inviter, start, clock.get()) == Long.MAX_VALUE, "lost discovery opened a second registration");
+            policy.failure(bt.key);
+            require(policy.readyForEnrollment(1, inviter, 2).equals(Arrays.asList(wifi)), "member fallback was not selected");
+            policy.failure(wifi.key);
+            require(policy.readyForEnrollment(1, inviter, 2).isEmpty() &&
+                    policy.nextEnrollmentWake(inviter, start, clock.get()) == clock.get() + 5000, "fallback ignored retry backoff");
+            clock.addAndGet(5000);
+            require(policy.readyForEnrollment(1, inviter, 2).equals(Arrays.asList(wifi)), "fallback retry stalled");
+            policy.success(wifi.key, 1);
+            require(!policy.enrolling() && policy.readyForEnrollment(1, inviter, 2).isEmpty(), "successful request repeated");
+
+            policy.clear();
+            PeerRoutePolicy.Endpoint old = endpoint(wifi.key, PeerRoutePolicy.Channel.WIFI, inviter);
+            policy.offer(old);
+            require(policy.readyForEnrollment(0, inviter, 0).equals(Arrays.asList(old)), "inviter Wi-Fi did not start");
+            policy.offer(wifi);
+            require(policy.readyForEnrollment(0, inviter, 1).isEmpty(), "an address change duplicated enrollment");
+            policy.failure(old.key);
+            require(policy.readyForEnrollment(0, inviter, 1).equals(Arrays.asList(wifi)),
+                    "a stale failure suppressed the new owner of the same address");
+        });
+        sink.check("routes: pending and old peers can be skipped but explicit enrollment denials stop", () -> {
+            for (String message : new String[]{"等待同伴完成首次登记", "首次登记需与建队设备连通"})
+                require(PeerSync.unavailableRegistrar(new TeamProtocol.Admission(message)), "unavailable peer stopped discovery");
+            for (TeamProtocol.Admission.Reason reason : TeamProtocol.Admission.Reason.values())
+                require(!PeerSync.unavailableRegistrar(new TeamProtocol.Admission(reason)), "seat denial was ignored: " + reason);
+            require(!PeerSync.unavailableRegistrar(new TeamProtocol.Admission("预付账目需双方更新应用")),
+                    "an incompatible journal was treated as a connection failure");
+        });
+        sink.check("coordinator: an offline inviter's teammate enrolls the guest and confirms initial history", () -> {
+            try (TeamChecks.Device host = new TeamChecks.Device(base);
+                 TeamChecks.Device member = new TeamChecks.Device(base);
+                 TeamChecks.Device guest = new TeamChecks.Device(base)) {
+                host.trip = host.store.createOpenTeam("离线登记", "阿青", 3);
+                member.trip = member.store.joinTrip(host.store.inviteCode(host.trip), "小周");
+                require(TeamChecks.exchange(member, host).complete(), "member could not register");
+                member.reopen();
+                new LedgerActions(member.store).expense(member.trip, "m2", "CNY", "8.61", false, "车票", null);
+                guest.trip = guest.store.joinTrip(host.store.inviteCode(host.trip), "大白");
+                member.openCoordinator();
+                guest.openCoordinator();
+                guest.link(member, PeerRoutePolicy.Channel.WIFI, null, false);
+                await(() -> guest.sync.initialHistoryReceived() || guest.sync.admissionFailure() != null, 12000,
+                        "no history response from an available member");
+                require(guest.sync.admissionFailure() == null && guest.sync.initialHistoryReceived() &&
+                                guest.store.teamReady(guest.trip) && guest.count() == 1 &&
+                                guest.store.summary(guest.trip.id).spent.get("CNY") == 861L &&
+                                host.inboundDials.get() == 0, "guest did not receive durable history from a bound member");
+            }
+        });
         sink.check("routes: failure backoff survives repeated discovery and a changed hotspot address retries", () -> {
             AtomicLong clock=new AtomicLong(1000); PeerRoutePolicy policy=new PeerRoutePolicy(clock::get);
             String peer=UUID.randomUUID().toString(); PeerRoutePolicy.Endpoint wifi=endpoint("wifi:old",PeerRoutePolicy.Channel.WIFI,peer);

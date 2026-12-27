@@ -29,7 +29,7 @@ final class SheetInsetsChecks {
         try {
             instrumentation.runOnMainSync(() -> {
                 LedgerStyle style = new LedgerStyle(activity);
-                LedgerForms forms = new LedgerForms(activity, null, null, null, null, null, null, null, null);
+                LedgerForms forms = new LedgerForms(activity, null, null, null, null, null, null, null);
                 LinearLayout form = new LinearLayout(activity);
                 form.setOrientation(LinearLayout.VERTICAL);
                 FormInput.AmountField amount = new FormInput.AmountField(activity);

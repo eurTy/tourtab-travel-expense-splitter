@@ -17,10 +17,6 @@ import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.location.LocationManager;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,7 +39,6 @@ final class BluetoothSync {
     private final SharedPreferences prefs;
     private final BluetoothAdapter adapter;
     private final Set<BluetoothSocket> sockets = ConcurrentHashMap.newKeySet();
-    private final Map<String, BluetoothDevice> discovered = new ConcurrentHashMap<>();
     private volatile boolean active, accepting, discovering;
     private volatile BluetoothServerSocket server;
     private volatile String status = "蓝牙备用通道未开启";
@@ -51,7 +46,6 @@ final class BluetoothSync {
     private int generation;
     private boolean receiverRegistered;
     private ScheduledExecutorService timer;
-    private Runnable devicesListener;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     BluetoothSync(Context context, Events events) {
@@ -74,7 +68,6 @@ final class BluetoothSync {
         for (String permission : permissions) if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return false;
         return true;
     }
-    boolean supported() { return adapter != null; }
     boolean enabled() { return prefs.getBoolean("enabled", false); }
     boolean radioEnabled() {
         try { return adapter != null && has(usePermissions(Build.VERSION.SDK_INT)) && adapter.isEnabled(); }
@@ -85,29 +78,6 @@ final class BluetoothSync {
         prefs.edit().putBoolean("enabled", value).apply();
         if (!value) { stopListening(); events.reset(); }
         refresh();
-    }
-    void setDevicesListener(Runnable listener) { devicesListener = listener; }
-    String selectedName() {
-        String address = prefs.getString("address", "");
-        if (address.isEmpty()) return "尚未选择同伴手机";
-        try { return deviceLabel(adapter.getRemoteDevice(address)); }
-        catch (Exception ignored) { return "已选择同伴手机"; }
-    }
-    String deviceLabel(BluetoothDevice device) {
-        try {
-            String name = device.getName();
-            return (name == null || name.trim().isEmpty() ? "未命名设备" : name) +
-                    (device.getBondState() == BluetoothDevice.BOND_BONDED ? " · 已配对" : " · 待配对");
-        } catch (SecurityException error) { return "蓝牙设备 · 待授权"; }
-    }
-    List<BluetoothDevice> devices() {
-        Map<String, BluetoothDevice> values = new java.util.HashMap<>(discovered);
-        if (adapter != null && has(usePermissions(Build.VERSION.SDK_INT))) {
-            try { for (BluetoothDevice device : adapter.getBondedDevices()) values.put(device.getAddress(), device); }
-            catch (SecurityException ignored) { }
-        }
-        List<BluetoothDevice> result = new ArrayList<>(values.values());
-        result.sort(Comparator.comparing(this::deviceLabel)); return result;
     }
     void select(BluetoothDevice device) {
         if (!has(usePermissions(Build.VERSION.SDK_INT))) throw new IllegalStateException("请先允许连接附近设备");
@@ -120,11 +90,6 @@ final class BluetoothSync {
             status = "请在两台手机上确认配对，完成后自动同步";
             if (!device.createBond()) throw new IllegalStateException("无法开始配对，请在系统蓝牙设置中完成配对");
         }
-        refresh();
-    }
-    void forget() {
-        prefs.edit().remove("address").remove("peer_id").apply(); events.reset();
-        for (BluetoothSocket socket : sockets) close(socket);
         refresh();
     }
     void rememberAuthenticated(String address, String peerId) {
@@ -142,7 +107,7 @@ final class BluetoothSync {
             if (location != null && !location.isLocationEnabled())
                 throw new IllegalStateException("Android 10/11 查找新手机需要开启系统位置信息；已配对手机仍可直接连接");
         }
-        cancelDiscovery(); discovered.clear();
+        cancelDiscovery();
         discovering = adapter.startDiscovery();
         if (!discovering) throw new IllegalStateException("暂时无法扫描，请稍后重试或选择已配对手机");
         status = "正在查找同伴，请在另一台手机允许被发现"; notifyChanged();
@@ -151,10 +116,6 @@ final class BluetoothSync {
         @Override public void onReceive(Context ignored, Intent intent) {
             String action = intent.getAction();
             if (BluetoothDevice.ACTION_FOUND.equals(action)) {
-                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                if (device != null) {
-                    try { if (discovered.size() < 32) discovered.put(device.getAddress(), device); } catch (SecurityException ignoredError) { }
-                }
                 notifyChanged();
             } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
                 discovering = false; refresh();
@@ -258,7 +219,7 @@ final class BluetoothSync {
         try { if (adapter.isDiscovering()) adapter.cancelDiscovery(); } catch (SecurityException ignored) { }
         discovering = false;
     }
-    private void notifyChanged() { main.post(() -> { events.changed(); if (devicesListener != null) devicesListener.run(); }); }
+    private void notifyChanged() { main.post(events::changed); }
     private static void close(BluetoothSocket socket) { try { socket.close(); } catch (Exception ignored) { } }
     private synchronized void stopListening() {
         generation++; accepting = false;
@@ -271,6 +232,5 @@ final class BluetoothSync {
         if (receiverRegistered) try { context.unregisterReceiver(receiver); } catch (Exception ignored) { }
         receiverRegistered = false;
         if (timer != null) timer.shutdownNow(); timer = null;
-        devicesListener = null;
     }
 }

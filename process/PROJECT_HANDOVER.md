@@ -91,7 +91,7 @@
 | --- | --- | --- |
 | 切旅行、切页面、菜单和工具 | `MainActivity`、`TripToolbar`、`LedgerActivity` | 旅行卡决定当前账本，标题仅显示。切换、返回和重建页面时不能把草稿写给其他旅行 |
 | 记账与现金操作 | `QuickEntryPanel`、`LedgerForms`、`LedgerActions`、`QuickEntryDrafts` | 按旅行缓存表单和照片。提交中防止重复保存，成功才清理。撤销成功应还原原表单和附件。页面状态不能代替持久化备份 |
-| 金额、币种、备注 | `AmountExpression`、`LedgerKeyboard`、`FormInput`、`Money`、`CurrencyHistory`、`NoteHistory` | 加减保留各操作数，结果即时更新。货币代码为三位大写字母，RMB 归一成 CNY。默认 CNY，历史下拉排除当前和已删除项，上限 5 条。备注最近 5 条本机保存 |
+| 金额、币种、备注 | `AmountExpression`、`LedgerKeyboard`、`FormInput`、`Money`、`CurrencyHistory`、`NoteInput` | 加减保留各操作数，结果即时更新。货币代码为三位大写字母，RMB 归一成 CNY。默认 CNY，币种历史排除当前和已删除项，上限 5 条。备注手动填写，消费时间独立设置，升级时清理旧备注建议缓存 |
 | 付款与分摊 | `ExpensePaymentFields`、`ExpensePayments`、`PaymentSplitSheet`、`LedgerRules.validTeamExpense` | 谁实际掏钱和每个人应承担多少分别输入、分别校验。更换币种后需重新核实此前分摊与付款 |
 | 永久记录和冲突 | `LedgerStore.writeEvent`、`LedgerRules.validEvent`、`LedgerRevisions.visibleRecords` | 区分操作条数和最终可见笔数，保留原时间、来源、父修订及删除标记 |
 | 复盘与报告 | `LedgerTotals.calculate`、`LedgerReview`、`ReviewPanel`、`TripStatistics.load`、`LedgerReport`、`TripReportView` | 复盘可以看到本机新记录。小队报告按确认范围计算，不能因重复汇总而多算支出 |
@@ -143,9 +143,9 @@
 
 ### 4.2 首次登记与后续互传
 
-- **组织者**在「旅行」创建小队，填写名称、本人名和包括本人的容量。保留建队或邀请页面供首次登记。扫码方通过相机、相册或备用文字令牌加入，登记完成后设备保存身份。不同 Wi-Fi 且没有附近连接时，单独收到二维码无法完成当前版本的登记或传账。
-- **已登记成员**在附近可相互补传，即使组织者暂时不在线。多人是成对交换、再转发其他人的缺失操作。没有一直在线的中心机，但首次登记和释放席位仍由组织者负责。
-- **换机**前先确认未同步记录和照片已有副本。组织者可从「旅行 → 备份与管理 → 管理席位」释放队员席位，再让新机登记。代码 `releaseSeat` 仅允许签发设备操作非首席位，删除原席位和对应游标。旧版[连接说明](../docs/android-peer-sync.md)中的满员后重建建议早于此功能。旧设备离线再上线、其他队员列表更新、组织者本人丢机仍须分别验证。
+- **建队与登记**　在「旅行」创建小队，填写旅行名称、本人名称和包括本人的容量。任何已登记成员均可邀请。扫码方通过相机、相册或备用文字令牌加入，优先连接邀请设备，无法连通时可由附近其他已登记队友完成登记。
+- **成员同权**　已登记成员可相互补传、转发缺失操作和管理席位。删除空位时由 `TeamRoster` 记录移除状态，按剩余席位读取全员平摊，保留原始流水与成员标识。
+- **换机**　先同步并导出带小票的备份。请另一位已登记成员从「旅行 → 管理席位」释放原席位，包括建队者的第一席。新手机扫描最新邀请并核对原名接管。旧机收到新名单后停止同步，详见[连接说明](../docs/android-peer-sync.md)。
 
 ### 4.3 出现「没同步」时按层排查
 

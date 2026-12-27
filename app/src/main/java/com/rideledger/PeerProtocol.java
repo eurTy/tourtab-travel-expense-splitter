@@ -76,7 +76,7 @@ final class PeerProtocol {
         // database monitor while canonicalizing/hashing every record for each peer.
         List<LedgerStore.Trip> trips = teamTrip == null ? store.trips() : java.util.Collections.singletonList(teamTrip);
         for (LedgerStore.Trip requested : trips) {
-            LedgerStore.Snapshot journal = store.snapshot(requested.id);
+            LedgerStore.Snapshot journal = store.wireSnapshot(requested.id);
             LedgerStore.Trip trip = journal.trip;
             if (trip == null) continue;
             if (teamTrip == null ? trip.team != null : trip.team == null || !trip.id.equals(teamTrip.id) ||

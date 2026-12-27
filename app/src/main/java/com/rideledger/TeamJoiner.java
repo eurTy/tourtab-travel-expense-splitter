@@ -25,14 +25,19 @@ final class TeamJoiner {
     String status(LedgerStore.Trip trip, String rejected, long waited) {
         if (store.teamReady(trip)) return "已加入小队";
         if (!rejected.isEmpty()) return rejected;
-        if (waited >= WAIT_MILLIS) return "连接超时，请组织者打开邀请页后重试";
+        if (waited >= WAIT_MILLIS) return "连接超时，请队友打开邀请页后重试";
         return "正在加入…";
     }
 
     String nameConflict(LedgerStore.Trip invitation, String rawName) {
         String name = rawName.trim();
         if (name.isEmpty()) return "";
-        if (name.equalsIgnoreCase(invitation.nameOf(invitation.member(0)))) return "名称与组织者重复";
+        // Invitation seatNames lists released identities, not the roster of active devices.
+        String first = invitation.team.member(0);
+        if (!invitation.seatNames.containsKey(first) && invitation.indexOf(first) >= 0
+                && name.equalsIgnoreCase(invitation.nameOf(first)))
+            return "该名称已在其他设备登记";
+        if (isReservedName(invitation, name)) return "";
         LedgerStore.Trip local = store.getTrip(invitation.id);
         if (local != null && local.team != null && local.team.fingerprint.equals(invitation.team.fingerprint)) {
             for (java.util.Map.Entry<String, String> seat : local.seatNames.entrySet()) {
@@ -41,5 +46,12 @@ final class TeamJoiner {
             }
         }
         return "";
+    }
+
+    boolean isReservedName(LedgerStore.Trip invitation, String name) {
+        for (String reserved : invitation.seatNames.values()) {
+            if (TeamRoster.matches(name, reserved)) return true;
+        }
+        return false;
     }
 }

@@ -535,94 +535,89 @@ final class PeerUiChecks {
         }
     }
 
-    static void runNoteHistory(Instrumentation instrumentation) throws Exception {
-        Context context = instrumentation.getTargetContext();
-        android.content.SharedPreferences prefs = context.getSharedPreferences("ui", 0);
-        NoteHistory history = new NoteHistory(prefs);
-        String isolated = java.util.UUID.randomUUID().toString();
-        for (int i = 1; i <= 6; i++) history.remember(isolated, "备注" + i);
-        history.remember(isolated, " 备注3 ");
-        history.remember(isolated, "   ");
-        require(history.options(isolated).equals(Arrays.asList("备注3", "备注6", "备注5", "备注4", "备注2")),
-                "recent note limit, order, or deduplication failed");
-        history.remember(isolated, "【补给】");
-        require(history.options(isolated).size() == 5 && !history.options(isolated).contains("【补给】") &&
-                        ExpenseCategory.fromNote("【补给】") == ExpenseCategory.SUPPLIES &&
+    static void runPlainNote(Instrumentation instrumentation) throws Exception {
+        require(ExpenseCategory.fromNote("【补给】") == ExpenseCategory.SUPPLIES &&
                         "补给".equals(ExpenseCategory.visibleNote("【补给】")) &&
                         ExpenseCategory.fromNote("途中补给") == ExpenseCategory.OTHER,
                 "category-only notes or untagged supplies notes were misclassified");
-        android.content.SharedPreferences.Editor clear = prefs.edit();
-        history.clear(clear, isolated);
-        clear.apply();
-        require(history.options(isolated).isEmpty(), "trip note history was not cleared");
-
+        Context context = instrumentation.getTargetContext();
+        android.content.SharedPreferences prefs = context.getSharedPreferences("ui", 0);
         try (LedgerStore store = new LedgerStore(context)) {
-            LedgerStore.Trip trip = store.createTeam("备注历史检查", Arrays.asList("甲"));
-            require(history.options(trip.id).isEmpty(), "another trip inherited note history");
-            prefs.edit().putString("last_trip", trip.id).putBoolean(MainActivity.STARTUP_PERMISSIONS_REQUESTED, true).commit();
-            Intent launch = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            Activity entry = instrumentation.startActivitySync(launch);
-            String note = "矿泉水";
-            String tagged = "【补给】 矿泉水";
+            LedgerStore.Trip trip = store.createTeam("手写备注检查", Arrays.asList("甲"));
+            String previous = "潮州 2027-01-16", note = "潮安 2028-02-23";
+            new LedgerActions(store).expense(trip, trip.localPerson, "CNY", "12", false, previous);
+            String cache = "quick_notes:" + trip.id;
+            prefs.edit().putString("last_trip", trip.id).putBoolean(MainActivity.STARTUP_PERMISSIONS_REQUESTED, true)
+                    .remove("note_shortcuts_removed").putString(cache, new JSONArray().put("潮汕旧备注").toString()).commit();
+            Activity activity = instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             try {
+                require(prefs.getBoolean("note_shortcuts_removed", false) && !prefs.contains(cache),
+                        "startup did not migrate the legacy note cache");
                 instrumentation.runOnMainSync(() -> {
-                    View root = entry.getWindow().getDecorView();
-                    labeledInput(root, "备注（可选）").setText(note);
-                    View supplies = description(root, "分类快捷选择，补给");
-                    require(supplies != null && !supplies.isSelected() && supplies.performClick() &&
-                            supplies.isSelected(), "supplies shortcut was missing or not selectable");
-                    require(history.options(trip.id).isEmpty(), "unsaved input entered note history");
+                    View root = activity.getWindow().getDecorView();
                     amount(root).setText("18");
-                    require(text(root, "保存").performClick(), "quick save was missing");
-                });
-                long deadline = SystemClock.elapsedRealtime() + 5000;
-                while (history.options(trip.id).isEmpty() && SystemClock.elapsedRealtime() < deadline)
-                    SystemClock.sleep(40);
-                require(history.options(trip.id).equals(Arrays.asList(tagged)) &&
-                        tagged.equals(store.events(trip.id).get(0).data.getString("note")), "saved note was not remembered");
-            } finally {
-                instrumentation.runOnMainSync(entry::finish);
-                instrumentation.waitForIdleSync();
-            }
-
-            Activity reopened = instrumentation.startActivitySync(launch);
-            try {
-                instrumentation.runOnMainSync(() -> {
-                    EditText field = labeledInput(reopened.getWindow().getDecorView(), "备注（可选）");
-                    require(field.getText().length() == 0, "previous note was automatically applied");
-                    field.requestFocus();
+                    EditText field = labeledInput(root, "备注（可选）");
+                    require(field.length() == 0 && field.requestFocus(), "note was prefilled or not editable");
                     field.performClick();
                     FormInput.showSystemKeyboard(field);
                 });
-                waitForText(instrumentation, reopened, "补给 · " + note);
+                instrumentation.waitForIdleSync();
                 instrumentation.runOnMainSync(() -> {
-                    String visible = "补给 · " + note;
-                    View row = text(reopened.getWindow().getDecorView(), visible);
-                    require(row != null && row.performClick(), "note was not selectable");
-                    EditText field = labeledInput(reopened.getWindow().getDecorView(), "备注（可选）");
-                    require(note.contentEquals(field.getText()) && field.getSelectionEnd() == note.length(),
-                            "selecting a note did not fill the editable field");
-                    field.append("补充");
-                    require((note + "补充").contentEquals(field.getText()), "selected note was no longer editable");
-                    View root = reopened.getWindow().getDecorView();
+                    View root = activity.getWindow().getDecorView();
+                    EditText field = labeledInput(root, "备注（可选）");
+                    View calendar = description(root, "消费时间");
+                    View camera = description(root, "拍摄小票，长按从相册选择");
+                    ViewGroup row = (ViewGroup) field.getParent();
+                    require(row.getChildCount() == 3 && calendar != null && calendar.getParent() == row &&
+                            camera != null && camera.getParent() == row && camera.isEnabled() &&
+                            camera.hasOnClickListeners() && camera.isLongClickable(),
+                            "note row should contain only the field, calendar and receipt controls");
+                    require(field.length() == 0 && !containsText(root, "潮州") && !containsText(root, "潮汕旧备注"),
+                            "focusing the note offered a previous itinerary or cached note");
+                    field.setText("潮");
+                    require(!containsText(root, "潮州") && !containsText(root, "潮汕旧备注"),
+                            "typing a matching prefix displayed note history");
+                    field.append(note.substring(1));
                     View supplies = description(root, "分类快捷选择，补给");
-                    require(supplies != null && supplies.isSelected() && supplies.performClick() && !supplies.isSelected(),
-                            "supplies category did not restore or toggle off");
-                    View lodging = description(root, "分类快捷选择，住宿");
                     View transit = description(root, "分类快捷选择，交通");
-                    require(lodging != null && transit != null && description(root, "分类快捷选择，餐食") != null &&
-                            text(root, "不分类") == null && !lodging.isSelected() && !transit.isSelected(),
-                            "category shortcuts or default unclassified state are missing");
-                    require(lodging.performClick() && lodging.isSelected() && !transit.isSelected() &&
-                            (note + "补充").contentEquals(labeledInput(root, "备注（可选）").getText()),
-                            "category replaced the editable note or was not selected");
-                    require(transit.performClick() && transit.isSelected() && !lodging.isSelected() &&
-                            transit.performClick() && !transit.isSelected(), "category selection did not replace or clear");
+                    require(supplies != null && transit != null && !supplies.isSelected() && !transit.isSelected() &&
+                            description(root, "分类快捷选择，住宿") != null && description(root, "分类快捷选择，餐食") != null,
+                            "manual category shortcuts or unclassified state missing");
+                    require(transit.performClick() && transit.isSelected() && supplies.performClick() &&
+                            !transit.isSelected() && supplies.isSelected() && note.contentEquals(field.getText()),
+                            "manual classification changed the text or did not replace the previous category");
+                    require(description(root, "消费时间") == calendar && calendar.isEnabled() && calendar.performClick(),
+                            "typed date changed or disabled the manual time picker");
                 });
-                require(store.events(trip.id).size() == 1 && history.options(trip.id).equals(Arrays.asList(tagged)),
-                        "using a suggestion changed the ledger or history before save");
+                clickWindow(instrumentation, "消费时间", "取消");
+                instrumentation.runOnMainSync(() -> clickDraftPages(activity, "保存"));
+                waitForQuickSaveButton(instrumentation, activity);
+                List<LedgerStore.Event> events = store.events(trip.id);
+                require(events.size() == 2 && events.stream().anyMatch(e -> previous.equals(e.data.optString("note"))) &&
+                        events.stream().anyMatch(e -> ("【补给】 " + note).equals(e.data.optString("note")) &&
+                                !ExpenseTime.tagged(e) && ExpenseTime.zone(e.data).isEmpty()),
+                        "save changed an old record, altered the typed note, or assigned a consumption time");
+                require(!prefs.contains(cache), "saving a note recreated the legacy cache");
+
+                instrumentation.runOnMainSync(() -> clickDraftPages(activity, "复盘"));
+                waitForText(instrumentation, activity, "2 笔", root -> {
+                    View record = recordContaining(root, note);
+                    require(record != null && record.performClick(), "saved note was not editable");
+                });
+                waitForDialog(instrumentation, "编辑记录", editor -> description(editor, "备注") != null,
+                        "note editor did not open");
+                instrumentation.runOnMainSync(() -> {
+                    View editor = windowWithText("编辑记录");
+                    EditText field = labeledInput(editor, "备注（可选）");
+                    View supplies = description(editor, "分类快捷选择，补给");
+                    require(note.contentEquals(field.getText()) && description(editor, "消费时间") != null &&
+                            supplies != null && supplies.isSelected() && supplies.performClick() && !supplies.isSelected() &&
+                            note.contentEquals(field.getText()), "editor did not preserve note text and manual category");
+                    text(editor, "取消").performClick();
+                });
             } finally {
-                instrumentation.runOnMainSync(reopened::finish);
+                instrumentation.runOnMainSync(activity::finish);
                 instrumentation.waitForIdleSync();
             }
         }
@@ -1487,7 +1482,7 @@ final class PeerUiChecks {
         require(containsText(row, amount + " " + currency) && countViews(row, LedgerCharts.RatioBar.class) == 1,
                 "signed cash or remaining balance track missing for " + amount + " " + currency);
         TextView figure = text(row, deposits);
-        require(figure != null && ("累计入账 " + deposits + " " + currency).equals(figure.getContentDescription()),
+        require(figure != null && ("累计流入 " + deposits + " " + currency).equals(figure.getContentDescription()),
                 "cash deposits did not track the selected member or currency: " + deposits + " " + currency);
     }
 
@@ -1825,7 +1820,7 @@ final class PeerUiChecks {
                     require(input(root, "本人名称").length() == 0, "prefill collided with the organizer");
                     token.setText(code.substring(0, 3) + " \n" + code.substring(3));
                     text(root, "读取令牌").performClick();
-                    require(text(root, "同行测试") != null && text(root, "组织者 · 组织者乙") != null,
+                    require(text(root, "同行测试") != null && text(root, "2 人小队") != null,
                             "join details not shown inline");
                     require(previous.contentEquals(input(root, "本人名称").getText()), "missing local name on join");
                     input(root, "本人名称").setText("");
@@ -1834,7 +1829,7 @@ final class PeerUiChecks {
                             "missing empty name validation");
                     input(root, "本人名称").setText("组织者乙");
                     require(text(root, "请填写本人名称") == null, "stale error after editing name");
-                    require(text(root, "名称与组织者重复") != null, "known name collision was not shown before submit");
+                    require(text(root, "该名称已在其他设备登记") != null, "known name collision was not shown before submit");
                     input(root, "本人名称").setText("自由命名");
                     text(root, "确认加入").performClick();
                     require(text(page.getWindow().getDecorView(), "正在加入…") != null, "connecting state missing");
@@ -1848,7 +1843,7 @@ final class PeerUiChecks {
                 SystemClock.sleep(450);
                 instrumentation.runOnMainSync(() -> {
                     View root = page.getWindow().getDecorView();
-                    require(text(root, "连接超时，请组织者打开邀请页后重试") != null,
+                    require(text(root, "连接超时，请队友打开邀请页后重试") != null,
                             "join timeout did not give an inline explanation");
                     try { require(setupTransport(page).nearby == null, "join timeout kept radios running"); }
                     catch (ReflectiveOperationException error) { throw new AssertionError(error); }

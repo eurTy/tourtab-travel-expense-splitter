@@ -162,6 +162,7 @@ final class MemberBalanceChecks {
                         && LedgerCurrencyRates.resolve(mixed.rates, mixed.spentMinor.keySet()).conversion == null,
                 "mixed-payer supplies lost precision or were partially converted without a quote");
         checkCashRemainingRatio(trip);
+        checkCashInflows(trip);
         checkPercentages(trip);
     }
 
@@ -184,15 +185,16 @@ final class MemberBalanceChecks {
         require(BigInteger.valueOf(100000).equals(cash.cashDeposits.get("USD"))
                         && BigInteger.valueOf(100000).equals(lea.deposits.get("USD"))
                         && cash.balances.get(1).deposits.getOrDefault("USD", BigInteger.ZERO).signum() == 0
-                        && LedgerReview.cashRemainingRatio(lea.deposits.get("USD"), lea.amounts.get("USD")) == .5f,
+                        && cash.cashInflows.equals(cash.cashDeposits) && lea.inflows.equals(lea.deposits)
+                        && LedgerReview.cashRemainingRatio(lea.inflows.get("USD"), lea.amounts.get("USD")) == .5f,
                 "edited or deleted deposit skewed the per-currency remaining balance");
         Event opening = new Event("opening", trip.id, "opening", 1, money("CNY", 500000).put("person", "m1"));
         LedgerReview remaining = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
                 Arrays.asList(opening, shared(trip, 2, "CNY", 101100))).totals());
         LedgerReview.Balance member = remaining.balances.get(0);
         require(BigInteger.valueOf(398900).equals(remaining.cashTotal.get("CNY"))
-                        && LedgerReview.cashRemainingRatio(remaining.cashDeposits.get("CNY"), remaining.cashTotal.get("CNY")) == .7978f
-                        && LedgerReview.cashRemainingRatio(member.deposits.get("CNY"), member.amounts.get("CNY")) == .7978f
+                        && LedgerReview.cashRemainingRatio(remaining.cashInflows.get("CNY"), remaining.cashTotal.get("CNY")) == .7978f
+                        && LedgerReview.cashRemainingRatio(member.inflows.get("CNY"), member.amounts.get("CNY")) == .7978f
                         && LedgerReview.cashRemainingRatio(BigInteger.valueOf(500000), BigInteger.valueOf(101100)) == .2022f,
                 "team and member bars must fill for 3989 remaining out of 5000, not the 1011 spent");
         LedgerReview deficit = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
@@ -207,6 +209,45 @@ final class MemberBalanceChecks {
                         && LedgerReview.cashRemainingRatio(BigInteger.ONE, BigInteger.TEN) == -1f
                         && LedgerReview.cashRemainingRatio(BigInteger.ONE, BigInteger.ONE.negate()) == -1f,
                 "cash bars must show the remaining fraction and reject incomparable balances");
+    }
+
+    private static void checkCashInflows(Trip trip) throws Exception {
+        Event opening = new Event("open", trip.id, "opening", 1, money("CNY", 500000).put("person", "m1"));
+        Event exchange = new Event("fx", trip.id, "exchange", 2, new JSONObject().put("person", "m1")
+                .put("fromCurrency", "CNY").put("fromAmount", 70000).put("toCurrency", "USD").put("toAmount", 10000));
+        Event expense = shared(trip, 3, "USD", 2500);
+        Event repayment = new Event("paid", trip.id, "transfer", 4, money("USD", 2500)
+                .put("from", "m1").put("to", "m2"));
+        LedgerReview cash = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(opening, exchange, expense, repayment)).totals());
+        LedgerReview.Balance payer = cash.balances.get(0), recipient = cash.balances.get(1);
+        require(!cash.cashDeposits.containsKey("USD") && !payer.deposits.containsKey("USD")
+                        && !recipient.deposits.containsKey("USD")
+                        && BigInteger.valueOf(10000).equals(cash.cashInflows.get("USD"))
+                        && LedgerReview.cashRemainingRatio(cash.cashInflows.get("USD"), cash.cashTotal.get("USD")) == .75f
+                        && LedgerReview.cashRemainingRatio(cash.cashInflows.get("CNY"), cash.cashTotal.get("CNY")) == .86f,
+                "exchange must credit the acquired currency and debit the original currency without counting repayments twice");
+        require(LedgerReview.cashRemainingRatio(payer.inflows.get("USD"), payer.amounts.get("USD")) == .5f
+                        && BigInteger.valueOf(2500).equals(recipient.inflows.get("USD"))
+                        && LedgerReview.cashRemainingRatio(recipient.inflows.get("USD"), recipient.amounts.get("USD")) == 1f,
+                "cash bars must credit only the repayment recipient");
+
+        Event topup = new Event("add", trip.id, "topup", 5, money("USD", 2500).put("person", "m2"));
+        Event deleted = new Event("undo", trip.id, "delete", 6, new JSONObject().put("target", repayment.id));
+        LedgerReview mixed = new LedgerReview(trip, new LedgerStore.Snapshot(trip,
+                Arrays.asList(opening, exchange, expense, repayment, topup, deleted)).totals());
+        require(BigInteger.valueOf(2500).equals(mixed.cashDeposits.get("USD"))
+                        && BigInteger.valueOf(2500).equals(mixed.balances.get(1).inflows.get("USD"))
+                        && LedgerReview.cashRemainingRatio(mixed.cashInflows.get("USD"), mixed.cashTotal.get("USD")) == .8f,
+                "mixed exchange and deposit inflows retained a deleted repayment");
+
+        Trip legacy = new Trip("legacy", "旧旅行", "甲", "乙", "", "a");
+        Event returned = new Event("returned", legacy.id, "transfer", 1, money("JPY", 300).put("from", "b"));
+        LedgerReview old = new LedgerReview(legacy, new LedgerStore.Snapshot(legacy,
+                Collections.singletonList(returned)).totals());
+        require(old.cashInflows.isEmpty() && old.balances.get(1).inflows.isEmpty()
+                        && BigInteger.valueOf(300).equals(old.balances.get(0).inflows.get("JPY")),
+                "legacy two-person repayments must credit the other person only");
     }
 
     private static void checkPercentages(Trip trip) throws Exception {

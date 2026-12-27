@@ -22,12 +22,15 @@ final class LedgerReview {
         final String name;
         final Map<String, BigInteger> amounts;
         final Map<String, BigInteger> deposits;
+        final Map<String, BigInteger> inflows;
 
-        Balance(int seatIndex, String name, Map<String, BigInteger> amounts, Map<String, BigInteger> deposits) {
+        Balance(int seatIndex, String name, Map<String, BigInteger> amounts,
+                Map<String, BigInteger> deposits, Map<String, BigInteger> inflows) {
             this.seatIndex = seatIndex;
             this.name = name;
             this.amounts = Collections.unmodifiableMap(amounts);
             this.deposits = Collections.unmodifiableMap(deposits);
+            this.inflows = Collections.unmodifiableMap(inflows);
         }
     }
 
@@ -91,6 +94,7 @@ final class LedgerReview {
     final Map<ExpenseCategory, Map<String, BigInteger>> categoryTotals;
     final Map<String, BigInteger> cashTotal;
     final Map<String, BigInteger> cashDeposits;
+    final Map<String, BigInteger> cashInflows;
     final List<Balance> balances;
     final List<Row> records;
     final boolean hasReceipts;
@@ -107,6 +111,8 @@ final class LedgerReview {
         incomplete = summary.incomplete;
         Map<String, Map<String, BigInteger>> depositsByMember = new HashMap<>();
         Map<String, BigInteger> depositsByCurrency = new TreeMap<>();
+        Map<String, Map<String, BigInteger>> inflowsByMember = new HashMap<>();
+        Map<String, BigInteger> inflowsByCurrency = new TreeMap<>();
         List<Row> recordRows = new ArrayList<>();
         Map<String, LedgerReceipts.Entry> byExpense = new HashMap<>();
         for (LedgerReceipts.Entry receipt : receipts)
@@ -119,14 +125,24 @@ final class LedgerReview {
             boolean shared = "expense".equals(event.kind) && !"personal".equals(event.data.optString("mode"));
             String filter = event.kind;
             if (shared) filter = "shared";
-            if ("opening".equals(filter) || "topup".equals(filter)) {
-                // Match the report's funding column. Exchanges and repayments move existing cash.
-                filter = CASH_FILTER;
-                String currency = event.data.optString("currency");
-                BigInteger amount = BigInteger.valueOf(event.data.optLong("amount"));
-                depositsByMember.computeIfAbsent(event.data.optString("person"), key -> new TreeMap<>())
+            boolean deposit = "opening".equals(filter) || "topup".equals(filter);
+            boolean exchange = "exchange".equals(filter), repayment = "transfer".equals(filter);
+            if (deposit || exchange || repayment) {
+                JSONObject data = event.data;
+                String currency = data.optString(exchange ? "toCurrency" : "currency");
+                BigInteger amount = BigInteger.valueOf(data.optLong(exchange ? "toAmount" : "amount"));
+                String member = repayment ? repaymentRecipient(trip, data) : data.optString("person");
+                if (deposit) {
+                    // Preserve the narrower opening + top-up definition used by the funding report.
+                    filter = CASH_FILTER;
+                    depositsByMember.computeIfAbsent(member, key -> new TreeMap<>())
+                            .merge(currency, amount, BigInteger::add);
+                    depositsByCurrency.merge(currency, amount, BigInteger::add);
+                }
+                inflowsByMember.computeIfAbsent(member, key -> new TreeMap<>())
                         .merge(currency, amount, BigInteger::add);
-                depositsByCurrency.merge(currency, amount, BigInteger::add);
+                // A repayment credits the recipient but adds no new cash to the team.
+                if (!repayment) inflowsByCurrency.merge(currency, amount, BigInteger::add);
             }
             LedgerReceipts.Entry receipt = byExpense.get(event.id);
             boolean pending = receipt != null && (!receipt.available || receipt.confirmed < trip.people() - 1);
@@ -137,6 +153,7 @@ final class LedgerReview {
         }
         records = Collections.unmodifiableList(recordRows);
         cashDeposits = Collections.unmodifiableMap(depositsByCurrency);
+        cashInflows = Collections.unmodifiableMap(inflowsByCurrency);
         List<Balance> balanceRows = new ArrayList<>();
         Map<String, BigInteger> totalByCurrency = new TreeMap<>();
         for (int i = 0; i < trip.people(); i++) {
@@ -152,7 +169,8 @@ final class LedgerReview {
                 totalByCurrency.merge(code, value, BigInteger::add);
             });
             balanceRows.add(new Balance(i, name, amounts,
-                    depositsByMember.getOrDefault(member, Collections.emptyMap())));
+                    depositsByMember.getOrDefault(member, Collections.emptyMap()),
+                    inflowsByMember.getOrDefault(member, Collections.emptyMap())));
         }
         cashTotal = Collections.unmodifiableMap(totalByCurrency);
         balances = Collections.unmodifiableList(balanceRows);
@@ -179,10 +197,15 @@ final class LedgerReview {
         return values;
     }
 
-    /** Fraction of this account's deposits still on hand, or -1 when no ratio is meaningful. */
-    static float cashRemainingRatio(BigInteger deposited, BigInteger balance) {
-        if (deposited.signum() <= 0 || balance.signum() < 0 || balance.compareTo(deposited) > 0) return -1f;
-        return (float) (balance.doubleValue() / deposited.doubleValue());
+    private static String repaymentRecipient(LedgerStore.Trip trip, JSONObject data) {
+        if (trip.team == null) return "a".equals(data.optString("from")) ? "b" : "a";
+        return data.optString("to");
+    }
+
+    /** Fraction of this account's same-currency inflows still on hand, or -1 when undefined. */
+    static float cashRemainingRatio(BigInteger inflows, BigInteger balance) {
+        if (inflows.signum() <= 0 || balance.signum() < 0 || balance.compareTo(inflows) > 0) return -1f;
+        return (float) (balance.doubleValue() / inflows.doubleValue());
     }
 
     static Row withFields(LedgerStore.Trip trip, Row source, JSONObject fields) {

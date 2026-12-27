@@ -128,7 +128,7 @@ final class Team {
 
     JSONObject grant(Identity signer, String device, String key, String member, int seat, String name) throws Exception {
         if (!issuer.equals(signer.deviceId) || !issuerKey.equals(signer.key))
-            throw new IllegalStateException("首次登记需与建队设备连通");
+            throw new IllegalStateException("初始小队凭据无效");
         JSONObject value = grantBody(device, key, member, seat, name);
         return value.put("signature", signer.sign(value));
     }
@@ -142,8 +142,14 @@ final class Team {
     }
 
     private JSONObject grantBody(String device, String key, String member, int seat, String name) throws Exception {
+        if ((seat == 0) != issuer.equals(device) || (seat == 0) != issuerKey.equals(key))
+            throw new IllegalArgumentException("设备席位无效");
+        return memberBody(device, key, member, seat, name);
+    }
+
+    JSONObject memberBody(String device, String key, String member, int seat, String name) throws Exception {
         if (!PeerIdentity.valid(device) || seat < 0 || seat >= size() || index(member) != seat ||
-                (seat == 0) != issuer.equals(device) || (seat == 0) != issuerKey.equals(key))
+                (seat != 0 && (issuer.equals(device) || issuerKey.equals(key))))
             throw new IllegalArgumentException("设备席位无效");
         publicKey(key);
         JSONObject result = new JSONObject().put("domain", "ride-ledger-team-seat-1").put("team", fingerprint)

@@ -144,11 +144,6 @@ final class SyncEngine {
         if (routes.offer(endpoint)) schedule();
     }
 
-    void rosterChanged() {
-        // A newer allocation must reach the other peers even when no ledger row changed.
-        request();
-    }
-
     void lost(String key) {
         routes.remove(key);
         presence.lost(key);

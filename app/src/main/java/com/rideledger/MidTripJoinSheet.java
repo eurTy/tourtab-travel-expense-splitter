@@ -78,7 +78,7 @@ final class MidTripJoinSheet {
     static void show(Activity activity, LedgerStore store, LedgerStore.Trip trip, String targetMember,
                      Runnable onSaved, java.util.function.Consumer<Exception> onError) {
         LedgerStyle style = new LedgerStyle(activity);
-        List<LedgerStore.Event> all = store.events(trip.id);
+        List<LedgerStore.Event> all = store.snapshot(trip.id).events;
         Map<String, LedgerTotals.MemberPolicy> existingPolicies = LedgerTotals.extractPolicies(all);
         LedgerTotals.MemberPolicy currentPolicy = existingPolicies.get(targetMember);
 
@@ -117,9 +117,7 @@ final class MidTripJoinSheet {
         title.setIncludeFontPadding(false);
         sheet.addView(title);
 
-        TextView subtitle = style.text("仅调整共同支出的分摊范围", LedgerStyle.CAPTION, style.muted);
-        subtitle.setPadding(0, style.dp(4), 0, style.dp(12));
-        sheet.addView(subtitle);
+        title.setPadding(0, 0, 0, style.dp(14));
 
         final int totalCount = sharedExpenses.size();
         // Unconfigured members already share the full history. Preview that exact state.

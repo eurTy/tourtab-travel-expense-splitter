@@ -37,14 +37,6 @@ final class Money {
         return minorUnits(value, code);
     }
 
-    static String applyUnit(String raw, int places) {
-        BigDecimal value = raw.trim().isEmpty() ? BigDecimal.ONE : decimal(raw);
-        BigDecimal amount = value.movePointRight(places);
-        if (amount.abs().compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) > 0)
-            throw new NumberFormatException("金额超出可输入范围");
-        return amount.stripTrailingZeros().toPlainString();
-    }
-
     static BigDecimal exchangeRate(String raw) {
         BigDecimal rate = decimal(raw);
         if (rate.signum() <= 0) throw new IllegalArgumentException("汇率必须大于零");

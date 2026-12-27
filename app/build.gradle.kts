@@ -42,7 +42,20 @@ android {
     }
 }
 
+// Match scripts/android-qr-core.ps1. Keep the full library off the app classpath.
+val zxingCore by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val zxingQrJar by tasks.registering(Jar::class) {
+    archiveFileName.set("zxing-qr-3.5.4.jar")
+    from(zxingCore.elements.map { zipTree(it.single().asFile) })
+    include("com/google/zxing/*.class", "com/google/zxing/common/**/*.class", "com/google/zxing/qrcode/**/*.class")
+    exclude("com/google/zxing/MultiFormat*.class")
+}
+
 dependencies {
-    implementation("com.google.zxing:core:3.5.4")
+    zxingCore("com.google.zxing:core:3.5.4")
+    implementation(files(zxingQrJar))
 }
 

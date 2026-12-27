@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -25,6 +26,8 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyPairGenerator;
@@ -102,6 +105,8 @@ final class TeamChecks {
         });
         sink.check("receipt capture: prefer the output, fall back to returned photos, and reject empty results",
                 () -> cameraResult(base));
+        sink.check("receipts: >32 MiB originals stay readable through camera, gallery, LAN and backup",
+                () -> oversizedReceipt(base));
         sink.check("receipts: offline save, Bluetooth reference, interrupted LAN photo, retry and deduplication", () -> {
             try (Device root = new Device(base); Device guest = new Device(base)) {
                 root.trip = root.store.createOpenTeam("小票测试", "组织者", 2);
@@ -281,6 +286,25 @@ final class TeamChecks {
             }
             String invite = "RLTEAM2." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(data);
             require(invite.equals(rotatedCameraScan(invite)), "rotation fallback did not recover the QR text");
+        });
+        sink.check("team: coordinator enrolls and confirms history with only a teammate in range", () -> {
+            try (Device root = new Device(base); Device peer = new Device(base); Device guest = new Device(base)) {
+                root.trip = root.store.createOpenTeam("同伴登记", "甲", 3);
+                record(root, "CNY", 305, "离线前");
+                peer.trip = peer.store.joinTrip(root.store.inviteCode(root.trip), "乙");
+                require(exchange(peer, root).complete(), "could not register initial teammate");
+                peer.reopen();
+                guest.trip = guest.store.joinTrip(peer.store.inviteCode(peer.trip), "丙");
+                List<Boolean> confirmed = new java.util.concurrent.CopyOnWriteArrayList<>();
+                peer.openCoordinator();
+                guest.openCoordinator(confirmations(confirmed));
+                // Only the non-creator is discoverable. Exercise the actual enrollment route selection.
+                onMain(() -> guest.link(peer, PeerRoutePolicy.Channel.WIFI, null, false));
+                await(() -> confirmed.contains(true), 10000, "first sync never completed without creator");
+                require(guest.sync.initialHistoryReceived() && guest.store.teamReady(guest.store.getTrip(root.trip.id))
+                                && guest.count() == 1 && guest.store.summary(root.trip.id).spent.get("CNY") == 305,
+                        "teammate enrolled a phone but did not complete initial history");
+            }
         });
         sink.check("team: early inbound sync does not reject a pending enrollment", () -> {
             try (Device root = new Device(base); Device guest = new Device(base)) {
@@ -1206,6 +1230,78 @@ final class TeamChecks {
             thumbnail.recycle();
             Files.deleteIfExists(output.toPath());
             Files.deleteIfExists(reply.toPath());
+        }
+    }
+
+    private static void oversizedReceipt(Context base) throws Exception {
+        // Stream a real, high-entropy 24-bit BMP. Do not inflate a full image in the test process.
+        String token = UUID.randomUUID().toString();
+        File source = ReceiptCamera.file(base, token);
+        Files.createDirectories(source.getParentFile().toPath());
+        int width = 3840, height = 3072, pixels = width * height * 3;
+        ReceiptImage image;
+        try {
+            try (FileOutputStream file = new FileOutputStream(source)) {
+                file.write(ByteBuffer.allocate(54).order(ByteOrder.LITTLE_ENDIAN)
+                        .putShort((short) 0x4d42).putInt(54 + pixels).putInt(0).putInt(54)
+                        .putInt(40).putInt(width).putInt(height).putShort((short) 1).putShort((short) 24)
+                        .putInt(0).putInt(pixels).array());
+                java.util.Random random = new java.util.Random(36);
+                byte[] row = new byte[width * 3];
+                for (int y = 0; y < height; y++) {
+                    random.nextBytes(row);
+                    Arrays.fill(row, 0, row.length / 16, (byte) 0);
+                    Arrays.fill(row, row.length * 15 / 16, row.length, (byte) 255);
+                    file.write(row);
+                }
+            }
+            require(source.length() > 32L * 1024 * 1024, "fixture is too small");
+            image = ReceiptImage.fromJpeg(ReceiptImage.importPhoto(base.getContentResolver(), ReceiptCamera.uri(base, token)));
+            require(image.photo.length <= 1_000_000 && image.thumb.length > 0 &&
+                            Arrays.equals(image.photo, ReceiptCamera.readResult(base, token, null)) &&
+                            source.length() == 54 + pixels, "capture and gallery disagree or overwrite the source");
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(image.photo, 0, image.photo.length, options);
+            require(options.outWidth >= 950 && Math.abs(options.outWidth * 4 - options.outHeight * 5) <= 10 &&
+                    options.outWidth * options.outHeight <= 2048 * 2048, "receipt was distorted or reduced to a thumbnail");
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = 8;
+            Bitmap check = BitmapFactory.decodeByteArray(image.photo, 0, image.photo.length, options);
+            try {
+                int y = check.getHeight() / 2;
+                require(Color.red(check.getPixel(check.getWidth() / 32, y)) < 20 &&
+                                Color.red(check.getPixel(check.getWidth() * 31 / 32, y)) > 235,
+                        "compression cropped the margins");
+            } finally { check.recycle(); }
+            try {
+                ReceiptImage.fromJpeg(Arrays.copyOf(image.photo, 1_000_001));
+                throw new AssertionError("oversized imported frame bypassed the original protocol limit");
+            } catch (IOException expected) { /* Only local originals may be recompressed. */ }
+        } finally { Files.deleteIfExists(source.toPath()); }
+
+        try (Device host = new Device(base); Device peer = new Device(base)) {
+            host.trip = host.store.createOpenTeam("大图", "甲", 2);
+            peer.trip = peer.store.joinTrip(host.store.inviteCode(host.trip), "乙");
+            require(exchange(peer, host).complete(), "could not enroll the second device");
+            host.reopen(); peer.reopen();
+            new LedgerActions(host.store).expense(host.trip, "m1", "CNY", "6.31", false, "车票", image);
+            Pair pair = exchange(host, peer, true, true, "", "");
+            require(pair.complete() && pair.client.receiptError == null && pair.server.receiptError == null,
+                    "compressed receipt failed LAN transfer: " + pair);
+            LedgerStore.Snapshot received = peer.store.snapshotWithReceipts(peer.trip.id);
+            ByteArrayOutputStream archive = new ByteArrayOutputStream();
+            LedgerBackup.writeArchive(archive, received, peer.store.receipts);
+            LedgerStore.Trip restored = peer.store.importBackup(
+                    LedgerBackup.readArchive(new ByteArrayInputStream(archive.toByteArray())));
+            for (String trip : Arrays.asList(peer.trip.id, restored.id)) {
+                LedgerStore.Summary summary = peer.store.summary(trip);
+                LedgerReceipts.Entry entry = peer.store.receipts.get(trip, summary.visible.get(0).id);
+                require(summary.spent.get("CNY") == 631L && summary.visible.size() == 1 &&
+                                entry != null && entry.available && entry.digest.equals(image.digest) &&
+                                Arrays.equals(image.photo, peer.store.receipts.bytes(trip, entry, false)),
+                        "sync or restore changed the receipt or ledger");
+            }
         }
     }
 

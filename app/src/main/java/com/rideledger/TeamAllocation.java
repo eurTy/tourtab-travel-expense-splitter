@@ -9,9 +9,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * An organizer's signed list of active grants, introduced on the first device release.
- * Only one snapshot (at most five hashes) travels with the existing signed seat grants.
- * Disconnected peers can forward it without being able to change the roster themselves.
+ * Storage for signed membership. Version one snapshots remain valid as the
+ * starting point for existing trips. New changes are signed by active members.
  */
 final class TeamAllocation {
     private static final String DOMAIN = "ride-ledger-team-allocation-1";
@@ -53,7 +52,7 @@ final class TeamAllocation {
                 new String[]{trip})) {
             while (rows.moveToNext()) {
                 int seat = rows.getInt(0);
-                if (seat > 0 && seat < size && names[seat] == null) names[seat] = rows.getString(1);
+                if (seat >= 0 && seat < size && names[seat] == null) names[seat] = rows.getString(1);
             }
         }
         return names;
@@ -62,7 +61,7 @@ final class TeamAllocation {
     static void retire(SQLiteDatabase db, String trip, JSONObject grant) throws JSONException {
         String device = grant.getString("device");
         int seat = grant.getInt("seat");
-        if (seat <= 0) throw new IllegalArgumentException("不能释放建队者席位");
+        if (seat < 0) throw new IllegalArgumentException("设备席位无效");
         ContentValues row = new ContentValues();
         row.put("trip_id", trip);
         row.put("device_id", device);
@@ -73,20 +72,6 @@ final class TeamAllocation {
         db.delete("team_seats", "trip_id=? AND device_id=?", args);
         db.delete("journal_cursors", "trip_id=? AND peer=?", args);
         db.delete("receipt_acks", "trip_id=? AND peer=?", args);
-    }
-
-    static JSONObject sign(Team team, Team.Identity issuer, JSONObject previous, JSONArray seats) throws Exception {
-        if (!team.issuer.equals(issuer.deviceId) || !team.issuerKey.equals(issuer.key))
-            throw new IllegalStateException("仅建队设备可更新席位");
-        long revision = previous == null ? 1 : Math.addExact(previous.getLong("revision"), 1);
-        JSONArray grants = new JSONArray();
-        for (int slot = 0; slot < team.size(); slot++) grants.put("");
-        for (int i = 0; i < seats.length(); i++) {
-            JSONObject grant = seats.getJSONObject(i);
-            grants.put(grant.getInt("seat"), PeerWire.hash(grant));
-        }
-        JSONObject result = body(team, revision, grants);
-        return result.put("signature", issuer.sign(result));
     }
 
     static void verify(Team team, JSONObject snapshot) throws Exception {

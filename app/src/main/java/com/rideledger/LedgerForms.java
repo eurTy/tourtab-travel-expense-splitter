@@ -38,7 +38,6 @@ final class LedgerForms {
     private final LedgerStyle style;
     private final LedgerActions ledgerActions;
     private final CurrencyHistory currencyHistory;
-    private final NoteHistory noteHistory;
     private final ReceiptUi receipts;
     private final Executor readExecutor;
     private final Consumer<LedgerStore.Trip> saved;
@@ -48,65 +47,23 @@ final class LedgerForms {
     private SettlementSheet settlementSheet;
     private PopupWindow historyPopup;
 
-    LedgerForms(Activity activity, LedgerStore store, LedgerActions ledgerActions, CurrencyHistory currencyHistory, NoteHistory noteHistory, ReceiptUi receipts,
+    LedgerForms(Activity activity, LedgerStore store, LedgerActions ledgerActions, CurrencyHistory currencyHistory, ReceiptUi receipts,
                 Executor readExecutor, Consumer<LedgerStore.Trip> saved, Consumer<Exception> showError) {
         this.activity = activity;
         this.store = store;
         style = new LedgerStyle(activity);
         this.ledgerActions = ledgerActions;
         this.currencyHistory = currencyHistory;
-        this.noteHistory = noteHistory;
         this.receipts = receipts;
         this.readExecutor = readExecutor;
         this.saved = saved;
         this.showError = showError;
     }
 
-    void showCustomSplit(LedgerStore.Trip trip, String code,
-                                 LedgerActions.CustomSplit draft, Consumer<LedgerActions.CustomSplit> apply) {
-        LinearLayout form = form();
-        EditText[] inputs = new EditText[trip.people()];
-        for (int i = 0; i < inputs.length; i++) {
-            String member = trip.member(i);
-            LinearLayout row = new LinearLayout(activity);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            inputs[i] = compactAmount(row, personChoiceLabel(trip, member), "0");
-            row.getChildAt(0).setLayoutParams(new LinearLayout.LayoutParams(0, -2, 2));
-            inputs[i].setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-            inputs[i].setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            form.addView(row, fullMargin());
-            if (draft != null && code.equals(draft.currency))
-                inputs[i].setText(Money.amountText(draft.share(member), code));
-            if (i > 0) FormInput.next(inputs[i - 1], inputs[i]);
-        }
-        FormInput.done(inputs[inputs.length - 1]);
-        TextView total = text(form, "", 16, style.title);
-        total.setTypeface(LedgerStyle.MEDIUM);
-        total.setFontFeatureSettings("tnum");
-        Runnable updateTotal = () -> {
-            try { total.setText("合计 " + Money.format(readSplit(trip, code, inputs).total, code)); }
-            catch (Exception error) { total.setText(error.getMessage()); }
-        };
-        for (EditText input : inputs) input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable value) { updateTotal.run(); }
-        });
-        updateTotal.run();
-        showSheet("手动分摊", null, form, "完成", (dialog, confirm, cancel, error) -> {
-            try {
-                LedgerActions.CustomSplit split = readSplit(trip, code, inputs);
-                if (split.total == 0) throw new IllegalArgumentException("分摊合计须大于零");
-                apply.accept(split);
-                dialog.dismiss();
-            } catch (Exception failure) { editError(error, failure); }
-        });
-    }
-
-    private LedgerActions.CustomSplit readSplit(LedgerStore.Trip trip, String code, EditText[] inputs) throws Exception {
+    static String[] splitValues(EditText[] inputs) {
         String[] values = new String[inputs.length];
-        for (int i = 0; i < inputs.length; i++) values[i] = inputs[i].getText().toString();
-        return LedgerActions.customSplit(trip, code, values);
+        for (int i = 0; i < inputs.length; i++) values[i] = value(inputs[i]);
+        return values;
     }
 
     EditText compactAmount(LinearLayout form, String label, String hint, int captionSize) {
@@ -238,20 +195,25 @@ final class LedgerForms {
         }
         TextView total = text(shares, "", LedgerStyle.BODY, style.title);
         total.setFontFeatureSettings("tnum");
-        NoteInput noteInput = expenseNote(form, trip.id, data.optString("note"), true);
+        NoteInput noteInput = expenseNote(form, data.optString("note"), true);
         EditText note = noteInput.field;
-        View receipt = receipts.besideNote(noteInput.input, trip, record.id, record.receipt);
-        bindExpenseTime(noteInput, trip, ExpenseTime.selected(data), ExpenseTime.zone(data));
+        View receipt = receipts.besideNote(note, trip, record.id, record.receipt);
+        noteInput.bindTime(ExpenseTime.selected(data), ExpenseTime.zone(data));
         View noteRow = (View) receipt.getParent();
         style.noteRow(noteRow);
         ((LinearLayout.LayoutParams) noteRow.getLayoutParams()).topMargin = dp(14);
+        form.addView(noteInput.categoryScroll, fullMargin());
+        noteInput.categoryScroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL) noteInput.fitCategoryChips(r - l);
+        });
         FormInput.next(amount, currency);
         FormInput.next(inputs[inputs.length - 1], note);
         FormInput.done(note);
         Runnable updateTotal = () -> {
             try {
                 String code = Money.code(value(currency));
-                total.setText("合计  " + Money.format(readSplit(trip, code, inputs).total, code));
+                long sum = LedgerActions.customSplit(trip, code, splitValues(inputs)).total;
+                total.setText("合计  " + Money.format(sum, code));
             } catch (Exception error) { total.setText("请核对币种与分摊金额"); }
         };
         TextWatcher watcher = new TextWatcher() {
@@ -323,8 +285,7 @@ final class LedgerForms {
         });
         updateTotal.run();
         showRecordForm(trip, record, "编辑记录", form, () -> {
-            String[] values = new String[inputs.length];
-            for (int i = 0; i < inputs.length; i++) values[i] = value(inputs[i]);
+            String[] values = splitValues(inputs);
             int payerPosition = payer.getSelectedItemPosition();
             boolean multiple = payerPosition == trip.people();
             String member = multiple ? "" : trip.member(payerPosition), rawAmount = value(amount), rawNote = noteInput.value();
@@ -458,25 +419,10 @@ final class LedgerForms {
                 (dialog, confirm, cancel, error) -> submitForm(trip, dialog, confirm, cancel, input, error));
     }
 
-    void showSettlement(LedgerStore.Trip trip, LedgerReview review) {
-        showSettlement(trip, review.settlementAmounts, review.financialConflict, null, null,
-                new ArrayList<>(review.cashTotal.keySet()), review.rates, null);
-    }
-
-    void showReportSettlement(TripStatistics statistics) {
-        showReportSettlement(statistics, null);
-    }
-
     void showReportSettlement(TripStatistics statistics, BiConsumer<String, Map<String, String>> onConverted) {
+        LedgerStore.Trip trip = statistics.trip;
         LedgerReport report = statistics.report;
-        showSettlement(statistics.trip, report.settlement, report.financialConflict,
-                statistics.settlementShareScope(), onConverted, new ArrayList<>(TripReportView.collectCurrencies(report)),
-                statistics.rates, value -> statistics.rates = value);
-    }
-
-    private void showSettlement(LedgerStore.Trip trip, LedgerSettlement settlement, boolean financialConflict,
-                                List<String> shareScope, BiConsumer<String, Map<String, String>> onConverted,
-                                List<String> extraCurrencies, TripRates initial, Consumer<TripRates> onRates) {
+        TripRates initial = statistics.rates;
         LinearLayout form = form();
         form.setPaddingRelative(form.getPaddingStart(), 0, form.getPaddingEnd(), dp(LedgerStyle.ITEM_GAP));
         int available = Math.min(style.windowWidth(), dp(LedgerStyle.FORM_MAX_WIDTH))
@@ -506,9 +452,9 @@ final class LedgerForms {
         targetSize.gravity = Gravity.CENTER_HORIZONTAL;
         fields.addView(targetLine, targetSize);
         SettlementSheet sheet = new SettlementSheet(activity, trip, form, fields, currency.field, style,
-                settlement, financialConflict, readExecutor, shareScope, initial);
+                report.settlement, report.financialConflict, readExecutor, statistics.settlementShareScope(), initial);
         sheet.setOnConverted(onConverted);
-        sheet.setExtraCurrencies(extraCurrencies);
+        sheet.setExtraCurrencies(new ArrayList<>(TripReportView.collectCurrencies(report)));
         currency.historyButton.setContentDescription("选择结算币种");
         currency.historyButton.setOnClickListener(sheet::chooseTarget);
         showSheet("汇率设置", null, form, "应用", (dialog, confirm, cancel, error) -> {
@@ -520,7 +466,7 @@ final class LedgerForms {
                 dialog.setCancelable(false);
                 ledgerActions.submit(() -> result[0] = ledgerActions.saveRates(trip.id, expected, base, quotes), () -> {
                     if (activity.isDestroyed()) return;
-                    if (onRates != null) onRates.accept(result[0]);
+                    statistics.rates = result[0];
                     if (activeForm == dialog) {
                         confirm.setEnabled(true);
                         cancel.setEnabled(true);
@@ -722,13 +668,6 @@ final class LedgerForms {
         return form;
     }
 
-    private EditText field(LinearLayout form, String label, String hint, boolean decimal) {
-        TextView caption = text(form, label, LedgerStyle.LABEL, style.muted);
-        EditText field = field(caption, hint, decimal);
-        form.addView(field, fullMargin());
-        return field;
-    }
-
     EditText field(TextView caption, String hint, boolean decimal) {
         EditText field = decimal ? new FormInput.AmountField(activity) : new EditText(activity);
         field.setId(View.generateViewId());
@@ -739,11 +678,7 @@ final class LedgerForms {
         return field;
     }
 
-    void bindExpenseTime(NoteInput note, LedgerStore.Trip trip, long when, String zone) {
-        note.bindItinerary(store, trip, when, zone);
-    }
-
-    NoteInput expenseNote(LinearLayout form, String tripId, String value, boolean multipleLines) {
+    NoteInput expenseNote(LinearLayout form, String value, boolean multipleLines) {
         EditText field = new EditText(activity);
         field.setId(View.generateViewId());
         field.setSingleLine(!multipleLines);
@@ -758,9 +693,8 @@ final class LedgerForms {
             field.setMinLines(1);
             field.setMaxLines(5);
         }
-        NoteInput note = new NoteInput(field, style, value, () -> noteHistory.options(tripId));
-        form.addView(note.input, fullMargin());
-        return note;
+        form.addView(field, fullMargin());
+        return new NoteInput(field, style, value);
     }
 
     private Spinner personChoice(LinearLayout form, LedgerStore.Trip trip, String title) {

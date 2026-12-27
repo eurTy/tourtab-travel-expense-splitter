@@ -2,7 +2,6 @@ package com.rideledger;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextPaint;
@@ -14,7 +13,6 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -36,9 +34,8 @@ final class QuickEntryPanel extends LinearLayout {
     private final TextView exprEcho;
     private final View amountRule;
     private final PaymentTotalsView mixedTotals;
-    private final LinearLayout paymentControl, payerRow, cashActions, categoryChips;
+    private final LinearLayout paymentControl, payerRow, cashActions;
     private final SelectionTrack splitTrack;
-    private final HorizontalScrollView categoryScroll;
     private final TextView paymentCaption, payerBadge, splitShared, splitPersonal, splitCustom, cashCaption;
     private final LedgerForms.CurrencyInput currencyInput;
     private final ImageButton attachment;
@@ -62,7 +59,7 @@ final class QuickEntryPanel extends LinearLayout {
     private final TextPaint measurePaint = new TextPaint();
 
     QuickEntryPanel(Activity activity, LedgerStore.Trip trip, SharedPreferences uiPrefs,
-                    CurrencyHistory currencyHistory, NoteHistory noteHistory, LedgerActions ledgerActions, LedgerForms forms,
+                    CurrencyHistory currencyHistory, LedgerActions ledgerActions, LedgerForms forms,
                     ReceiptUi receipts, QuickEntryDrafts drafts, Supplier<LedgerStore.Trip> latestTrip,
                     Consumer<Exception> showError) {
         super(activity);
@@ -277,55 +274,12 @@ final class QuickEntryPanel extends LinearLayout {
         entryCard.addView(paymentControl, fullWidth(LedgerStyle.CONTROL_GAP));
         updateAmountDisplay();
         updatePaymentSummary();
-        note = forms.expenseNote(entryCard, trip.id, state == null ? "" : state.getString("note", ""), false);
-        note.hideCategoryMenu();
-        attachment = receipts.besideNote(note.input, trip, null, null);
-        forms.bindExpenseTime(note, trip, state == null ? 0L : state.getLong("consumptionAt"),
+        note = forms.expenseNote(entryCard, state == null ? "" : state.getString("note", ""), false);
+        attachment = receipts.besideNote(note.field, trip, null, null);
+        note.bindTime(state == null ? 0L : state.getLong("consumptionAt"),
                 state == null ? "" : state.getString("consumptionZone", ""));
         style.noteRow((View) attachment.getParent());
-        categoryChips = new LinearLayout(activity);
-        categoryChips.setOrientation(HORIZONTAL);
-        categoryChips.setGravity(Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < ExpenseCategory.SHORTCUTS.size(); i++) {
-            ExpenseCategory choice = ExpenseCategory.SHORTCUTS.get(i);
-            TextView chip = style.text(choice.label, LedgerStyle.CAPTION, style.ink);
-            chip.setTypeface(LedgerStyle.MEDIUM);
-            chip.setGravity(Gravity.CENTER);
-            chip.setIncludeFontPadding(false);
-            chip.setSingleLine(true);
-            chip.setMinHeight(dp(LedgerStyle.CONTROL_HEIGHT));
-            chip.setMinWidth(dp(44));
-            chip.setCompoundDrawablesRelativeWithIntrinsicBounds(choice.iconRes, 0, 0, 0);
-            chip.setCompoundDrawablePadding(dp(5));
-            chip.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(
-                    LedgerCharts.categoryColor(activity, choice)));
-            GradientDrawable selected = style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS);
-            selected.setStroke(Math.max(dp(1), Math.round(1.5f * getResources().getDisplayMetrics().density)), style.ink);
-            android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
-            faces.addState(new int[]{android.R.attr.state_selected}, selected);
-            faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
-            chip.setBackground(style.compactPill(faces));
-            chip.setPadding(dp(11), dp(4), dp(11), dp(4));
-            chip.setFocusable(true);
-            LedgerStyle.pressFeedback(chip);
-            chip.setTag(choice);
-            chip.setContentDescription("分类快捷选择，" + choice.label);
-            chip.setOnClickListener(v -> {
-                LedgerStyle.hapticTick(v);
-                note.toggleCategory(choice);
-            });
-            LayoutParams chipParams = new LayoutParams(-2, -2);
-            if (i + 1 < ExpenseCategory.SHORTCUTS.size()) chipParams.setMarginEnd(dp(8));
-            categoryChips.addView(chip, chipParams);
-        }
-        categoryScroll = new HorizontalScrollView(activity);
-        categoryScroll.setHorizontalScrollBarEnabled(false);
-        categoryScroll.setOverScrollMode(OVER_SCROLL_NEVER);
-        categoryScroll.addView(categoryChips, new HorizontalScrollView.LayoutParams(-2, -2));
-        entryCard.addView(categoryScroll, fullWidth(LedgerStyle.ITEM_GAP));
-        note.showWithSuggestions(categoryScroll);
-        note.setOnCategoryChanged(this::updateCategoryChips);
-        updateCategoryChips();
+        entryCard.addView(note.categoryScroll, fullWidth(LedgerStyle.ITEM_GAP));
         FormInput.next(amount, currency);
         FormInput.next(currency, note.field);
         FormInput.done(note.field);
@@ -338,7 +292,6 @@ final class QuickEntryPanel extends LinearLayout {
             amount.setEnabled(!submitting && custom == null && payments == null);
             currency.setEnabled(!submitting && (payments == null || !payments.isMultiCurrency()));
             note.setEnabled(!submitting);
-            for (int i = 0; i < categoryChips.getChildCount(); i++) categoryChips.getChildAt(i).setEnabled(!submitting);
             payerBadge.setEnabled(!submitting);
             splitShared.setEnabled(!submitting);
             splitPersonal.setEnabled(!submitting);
@@ -388,7 +341,6 @@ final class QuickEntryPanel extends LinearLayout {
                         } else {
                             currencyHistory.remember(current.id, code, code);
                         }
-                        noteHistory.remember(current.id, rawNote);
                         uiPrefs.edit().putString("payer:" + current.id, who)
                                 .putString("mode:" + current.id, personalMode ? "personal" : "shared").apply();
                         drafts.recordSaved(saved[0]);
@@ -460,7 +412,7 @@ final class QuickEntryPanel extends LinearLayout {
         space(payerRow, 0, between(2, 12));
         space(paymentControl, 0, between(8, 18));
         space((View) attachment.getParent(), 0, between(2, 10));
-        space(categoryScroll, 0, between(6, 16) + tallGap / 2);
+        space(note.categoryScroll, 0, between(6, 16) + tallGap / 2);
         space(save, 0, 0);
         space(cashCaption, 0, between(2, 12));
         space(amount, 0, 0);
@@ -480,8 +432,7 @@ final class QuickEntryPanel extends LinearLayout {
             option.setTextSize(segmentSp);
             option.setMinHeight(dp(44));
         }
-        for (int i = 0; i < categoryChips.getChildCount(); i++)
-            ((TextView) categoryChips.getChildAt(i)).setTextSize(between(13, 14));
+        note.setCategoryTextSize(between(13, 14));
         note.field.setTextSize(between(16, 17));
         note.field.setMinimumHeight(dp(between(48, 54)));
         save.setTextSize(between(16, 18));
@@ -490,7 +441,7 @@ final class QuickEntryPanel extends LinearLayout {
         if (viewportWidth > 0) {
             int contentWidth = viewportWidth - entryCard.getPaddingLeft() - entryCard.getPaddingRight();
             fitAmountColumns(contentWidth);
-            fitCategoryChips(contentWidth);
+            note.fitCategoryChips(contentWidth);
             fitCashActions(contentWidth);
         }
     }
@@ -628,39 +579,6 @@ final class QuickEntryPanel extends LinearLayout {
         }
 
         @Override public CharSequence getAccessibilityClassName() { return Button.class.getName(); }
-    }
-
-    private void updateCategoryChips() {
-        ExpenseCategory current = note.category();
-        for (int i = 0; i < categoryChips.getChildCount(); i++) {
-            TextView chip = (TextView) categoryChips.getChildAt(i);
-            boolean active = chip.getTag() == current;
-            chip.setSelected(active);
-            chip.setTextColor(style.ink);
-            chip.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
-        }
-    }
-
-    private void fitCategoryChips(int width) {
-        int count = categoryChips.getChildCount();
-        if (count == 0) return;
-        for (int i = 0; i < count; i++) {
-            TextView chip = (TextView) categoryChips.getChildAt(i);
-            width -= LedgerStyle.textWidth(chip) - chip.getPaddingLeft() - chip.getPaddingRight();
-        }
-        // Tighten gaps first on narrow screens. Large accessibility text can still scroll.
-        int gap = width >= 2 * count * dp(8) + (count - 1) * dp(8) ? dp(8) : dp(4);
-        int side = Math.max(dp(6), Math.min(dp(14), (width - (count - 1) * gap) / (2 * count)));
-        for (int i = 0; i < count; i++) {
-            View chip = categoryChips.getChildAt(i);
-            LayoutParams params = (LayoutParams) chip.getLayoutParams();
-            int margin = i + 1 < count ? gap : 0;
-            if (params.getMarginEnd() != margin) {
-                params.setMarginEnd(margin);
-                chip.setLayoutParams(params);
-            }
-            chip.setPadding(side, dp(4), side, dp(4));
-        }
     }
 
     private void resizeIcon(View icon, int size) {

@@ -1,6 +1,7 @@
 package com.rideledger;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -38,6 +39,8 @@ final class PeerRoutePolicy {
     private final LongSupplier clock;
     private final String ownRouteId;
     private final Map<String, State> states = new LinkedHashMap<>();
+    // Keep the slot even when discovery loses or replaces the address mid-handshake.
+    private Endpoint enrolling;
     private final Map<String, Integer> syncFailures = new HashMap<>();
     private final Map<String, Long> recoveryAt = new HashMap<>();
     PeerRoutePolicy(LongSupplier clock) { this(clock, ""); }
@@ -226,17 +229,45 @@ final class PeerRoutePolicy {
         if (!available && candidateRetry != previousRetry) return candidateRetry < previousRetry;
         return rank(candidate.endpoint.channel, Phase.LEDGER) < rank(previous.endpoint.channel, Phase.LEDGER);
     }
-    synchronized List<Endpoint> readyForEnrollment(long revision, String issuer, int maximumRank) {
-        return ready(false, revision, issuer, maximumRank, Phase.ENROLLMENT);
+    private static int enrollmentStage(Endpoint endpoint, String inviter) {
+        // Leave one discovery window for the phone that displayed the invitation.
+        return Math.max(inviter.equals(endpoint.peerId) ? 0 : 1, rank(endpoint.channel, Phase.ENROLLMENT));
     }
-    synchronized long nextEnrollmentWake(String issuer, long discoveryStarted) {
-        if (busy(issuer)) return Long.MAX_VALUE;
-        long now = clock.getAsLong(), next = Long.MAX_VALUE;
+    synchronized List<Endpoint> readyForEnrollment(long revision, String inviter, int maximumRank) {
+        if (enrolling != null) return Collections.emptyList();
+        long now = clock.getAsLong();
+        State preferred = null, fallback = null;
+        boolean awaitingInviter = false;
         for (State state : states.values()) {
-            if (!issuer.equals(group(state.endpoint))) continue;
-            long stage = discoveryStarted + ENROLLMENT_STAGE_MILLIS * rank(state.endpoint.channel, Phase.ENROLLMENT);
+            Endpoint candidate = state.endpoint;
+            if (!PeerIdentity.valid(candidate.peerId) || state.superseded || state.retryAt > now) continue;
+            if (state.busy || state.revision >= revision) return Collections.emptyList();
+            boolean invited = inviter.equals(candidate.peerId);
+            if (enrollmentStage(candidate, inviter) > maximumRank) {
+                awaitingInviter |= invited;
+                continue;
+            }
+            State previous = invited ? preferred : fallback;
+            if (previous != null && rank(previous.endpoint.channel, Phase.ENROLLMENT)
+                    <= rank(candidate.channel, Phase.ENROLLMENT)) continue;
+            if (invited) preferred = state;
+            else fallback = state;
+        }
+        State selected = preferred != null || awaitingInviter ? preferred : fallback;
+        if (selected == null) return Collections.emptyList();
+        selected.busy = true;
+        enrolling = selected.attempt = selected.endpoint;
+        return Collections.singletonList(enrolling);
+    }
+    synchronized boolean enrolling() { return enrolling != null; }
+    synchronized long nextEnrollmentWake(String inviter, long discoveryStarted, long checkedAt) {
+        if (enrolling != null) return Long.MAX_VALUE;
+        long next = Long.MAX_VALUE;
+        for (State state : states.values()) {
+            if (state.superseded || !PeerIdentity.valid(state.endpoint.peerId)) continue;
+            long stage = discoveryStarted + ENROLLMENT_STAGE_MILLIS * enrollmentStage(state.endpoint, inviter);
             long wake = Math.max(stage, state.retryAt);
-            if (wake > now) next = Math.min(next, wake);
+            if (wake > checkedAt) next = Math.min(next, wake);
         }
         return next;
     }
@@ -278,8 +309,16 @@ final class PeerRoutePolicy {
     synchronized void success(String key) {
         success(key, -1);
     }
-    synchronized void success(String key, long revision) {
+    private State finishedAttempt(String key) {
         State state = states.get(key);
+        if (enrolling != null && enrolling.key.equals(key)) {
+            if (state != null && state.attempt != enrolling) state = null;
+            enrolling = null;
+        }
+        return state;
+    }
+    synchronized void success(String key, long revision) {
+        State state = finishedAttempt(key);
         if (state != null && !retire(key, state)) {
             state.busy = false;
             state.attempt = null;
@@ -312,7 +351,7 @@ final class PeerRoutePolicy {
         }
     }
     synchronized void failure(String key) {
-        State state = states.get(key);
+        State state = finishedAttempt(key);
         if (state != null && !retire(key, state)) {
             state.busy = false; state.failures = Math.min(5, state.failures + 1);
             state.retryAt = clock.getAsLong() + Math.min(60000, 5000L << (state.failures - 1));
@@ -324,7 +363,7 @@ final class PeerRoutePolicy {
             state.yieldUntil = 0;
         }
     }
-    synchronized void clear() { states.clear(); syncFailures.clear(); recoveryAt.clear(); }
+    synchronized void clear() { enrolling = null; states.clear(); syncFailures.clear(); recoveryAt.clear(); }
 
     private boolean retire(String key, State state) {
         if (!state.superseded) return false;

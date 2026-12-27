@@ -57,7 +57,8 @@ public final class TeamSetupActivity extends LedgerActivity {
     private TeamProtocol.Admission joinFailure;
     private long startedAt, joinedAt;
     private boolean started;
-    private LinearLayout body, identity;
+    private LinearLayout body, identity, invitationPanel;
+    private String displayedInvite;
     private TextView status, count, roster, history, nameConflict, joinHelp;
     private EditText title, name, manual;
     private Button tokenToggle, readToken;
@@ -167,6 +168,8 @@ public final class TeamSetupActivity extends LedgerActivity {
         expected = null;
         seat = null;
         identity = null;
+        invitationPanel = null;
+        displayedInvite = null;
         count = roster = history = nameConflict = joinHelp = null;
         ready = retry = changeName = otherTrip = null;
         LedgerStore.Trip current = trip();
@@ -248,8 +251,9 @@ public final class TeamSetupActivity extends LedgerActivity {
         roster = text(body, "", LedgerStyle.BODY, style.ink);
         roster.setLineSpacing(dp(LedgerStyle.ITEM_GAP), 1f);
         if (current.people() > 1) {
-            showInvitation(current);
-            button(body, "复制令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
+            invitationPanel = new LinearLayout(this);
+            invitationPanel.setOrientation(LinearLayout.VERTICAL);
+            body.addView(invitationPanel, new LinearLayout.LayoutParams(-1, -2));
         }
         ready = button(body, "开始记账", LedgerStyle.Action.PRIMARY, () -> { selectResult(); finish(); });
         List<CompanionProfiles.Profile> peers = profiles.list(false);
@@ -271,13 +275,22 @@ public final class TeamSetupActivity extends LedgerActivity {
         }
     }
 
-    private void showInvitation(LedgerStore.Trip current) {
+    private void updateInvitation(LedgerStore.Trip current) {
+        if (invitationPanel == null) return;
         String code;
-        try { code = creator.invite(current); }
+        try { code = current.people() > 1 ? creator.invite(current) : ""; }
         catch (Exception error) {
-            text(body, "二维码生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning);
+            if (textInviteDialog != null) textInviteDialog.dismiss();
+            displayedInvite = null;
+            invitationPanel.removeAllViews();
+            text(invitationPanel, "邀请生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning);
             return;
         }
+        if (code.equals(displayedInvite)) return;
+        if (textInviteDialog != null) textInviteDialog.dismiss();
+        displayedInvite = code;
+        invitationPanel.removeAllViews();
+        if (code.isEmpty()) return;
         int limit = dp(248);
         ImageView qr = new ImageView(this) {
             private int renderedSide;
@@ -309,7 +322,8 @@ public final class TeamSetupActivity extends LedgerActivity {
         qr.setScaleType(ImageView.ScaleType.CENTER);
         LinearLayout.LayoutParams codeSize = new LinearLayout.LayoutParams(-1, -2);
         codeSize.topMargin = codeSize.bottomMargin = dp(LedgerStyle.CONTROL_GAP);
-        body.addView(qr, codeSize);
+        invitationPanel.addView(qr, codeSize);
+        button(invitationPanel, "复制令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
     }
 
     private void showTextInvite(LedgerStore.Trip current) {
@@ -385,10 +399,9 @@ public final class TeamSetupActivity extends LedgerActivity {
                 refresh();
             });
             if (current.team.openSeats) changeName = button(body, "修改名称", LedgerStyle.Action.OUTLINE, () -> {
-                try {
-                    chooseInvitation(store.inviteCode(trip()));
-                    name.setText(current.joinName);
-                } catch (Exception error) { inline(error); }
+                // Pending devices cannot issue invites. Reuse the one the member actually scanned.
+                chooseInvitation(invitation);
+                if (name != null) name.setText(current.joinName);
             });
             otherTrip = button(body, "另选旅行", LedgerStyle.Action.PRIMARY, () -> chooseInvitation(null));
         }
@@ -420,11 +433,10 @@ public final class TeamSetupActivity extends LedgerActivity {
                 addSelfName(identity, preview);
                 if (draft != null) name.setText(draft);
                 clearStatusOnEdit(name);
+                addReservedNames(identity, preview);
             } else {
                 text(identity, "请选择本人名称", LedgerStyle.LABEL, style.muted);
-                String[] names = new String[preview.people() - 1];
-                for (int i = 0; i < names.length; i++) names[i] = preview.nameOf(preview.member(i + 1));
-                seat = choices(identity, names);
+                seat = choices(identity, preview);
                 seat.setOnCheckedChangeListener((group, id) -> updateText(status, ""));
             }
             button(identity, "确认加入", LedgerStyle.Action.PRIMARY, this::submitJoin);
@@ -454,7 +466,7 @@ public final class TeamSetupActivity extends LedgerActivity {
             } else {
                 int index = selected(seat);
                 if (index < 0) throw new IllegalArgumentException("请选择本人名称");
-                member = preview.member(index + 1);
+                member = (String) seat.getChildAt(index).getTag();
             }
             LedgerStore.Trip current = joiner.join(invitation, member);
             tripId = current.id;
@@ -469,7 +481,7 @@ public final class TeamSetupActivity extends LedgerActivity {
     private void tripLabels(LinearLayout parent, LedgerStore.Trip current) {
         text(parent, current.name, LedgerStyle.SECTION_TITLE, style.title)
                 .setTypeface(LedgerStyle.MEDIUM);
-        text(parent, "组织者 · " + current.nameOf(current.member(0)), LedgerStyle.LABEL, style.muted);
+        text(parent, current.people() + " 人小队", LedgerStyle.LABEL, style.muted);
     }
 
     private void refresh() {
@@ -498,13 +510,14 @@ public final class TeamSetupActivity extends LedgerActivity {
                     joinFailure.reason == TeamProtocol.Admission.Reason.ORIGINAL_NAME_REQUIRED;
             boolean nameUsed = !enrolled && changeName != null && joinFailure != null &&
                     (originalRequired || joinFailure.reason == TeamProtocol.Admission.Reason.NAME_IN_USE);
-            String help = full ? "换机或重装后，请组织者释放席位，再用原名加入" :
+            String help = full ? "换机或重装后，请队友释放席位，再用原名加入" :
                     nameUsed && !originalRequired ? "如有空位，可更名后以新成员身份加入" : "";
             updateText(joinHelp, help);
             joinHelp.setVisibility(help.isEmpty() ? View.GONE : View.VISIBLE);
             retry.setVisibility(!enrolled && !full && !nameUsed && (expired || joinFailure != null) ? View.VISIBLE : View.GONE);
-            if (changeName != null) changeName.setVisibility(nameUsed ? View.VISIBLE : View.GONE);
-            otherTrip.setVisibility(full ? View.VISIBLE : View.GONE);
+            if (changeName != null) changeName.setVisibility(nameUsed && invitation != null ? View.VISIBLE : View.GONE);
+            otherTrip.setText(nameUsed ? "重新加入" : "另选旅行");
+            otherTrip.setVisibility(full || nameUsed ? View.VISIBLE : View.GONE);
             if (enrolled && joinedAt == 0) joinedAt = now;
             boolean receiving = enrolled && !transport.initialHistoryReceived() && transport.receivingInitialHistory() &&
                     now - joinedAt < TeamJoiner.HISTORY_WAIT_MILLIS;
@@ -524,8 +537,14 @@ public final class TeamSetupActivity extends LedgerActivity {
         }
         try {
             List<String> members = creator.roster(current);
-            updateText(count, "已加入 " + members.size() + " / " + current.people() + " 人");
-            updateText(roster, String.join("\n", members));
+            String total = "已加入 " + members.size() + " / " + current.people() + " 人";
+            String names = String.join("\n", members);
+            // A teammate may release a seat while this screen is open. Refresh its original
+            // name in the code on roster changes without polling or redrawing unchanged QR data.
+            if (!total.contentEquals(count.getText()) || !names.contentEquals(roster.getText()))
+                updateInvitation(current);
+            updateText(count, total);
+            updateText(roster, names);
             boolean complete = members.size() == current.people();
             ready.setVisibility(complete ? View.VISIBLE : View.GONE);
             updateText(status, complete ? "小队已就绪" : now - startedAt >= TeamJoiner.WAIT_MILLIS ?
@@ -620,7 +639,9 @@ public final class TeamSetupActivity extends LedgerActivity {
     private void addSelfName(LinearLayout parent, LedgerStore.Trip invite) {
         name = input(parent, "本人名称", 30);
         String lastSelf = store.lastSelfName();
-        if (selfNameError(lastSelf, invite).isEmpty()) name.setText(lastSelf);
+        // Taking over an existing identity must always be an explicit choice.
+        if ((invite == null || !joiner.isReservedName(invite, lastSelf))
+                && selfNameError(lastSelf, invite).isEmpty()) name.setText(lastSelf);
         nameConflict = text(parent, "", LedgerStyle.CAPTION, style.warning);
         nameConflict.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         nameConflict.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> revealNameError());
@@ -685,16 +706,37 @@ public final class TeamSetupActivity extends LedgerActivity {
         view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    private RadioGroup choices(LinearLayout parent, String[] labels) {
+    private void addReservedNames(LinearLayout parent, LedgerStore.Trip invite) {
+        if (invite.seatNames.isEmpty()) return;
+        text(parent, "待接管席位", LedgerStyle.LABEL, style.muted);
+        EditText field = name;
+        for (int i = 0; i < invite.people(); i++) {
+            String original = invite.seatNames.get(invite.member(i));
+            if (original == null || original.isEmpty()) continue;
+            Button fill = button(parent, original, LedgerStyle.Action.TINT, () -> {
+                field.setText(original);
+                field.setSelection(field.length());
+            });
+            fill.setContentDescription("填入原名，" + original);
+            fill.setSingleLine(false);
+            fill.setTextSize(LedgerStyle.LABEL);
+        }
+    }
+
+    private RadioGroup choices(LinearLayout parent, LedgerStore.Trip invite) {
         RadioGroup group = new RadioGroup(this);
         group.setOrientation(LinearLayout.VERTICAL);
         ColorStateList selection = new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[0]},
                 new int[]{style.primary, style.muted});
-        for (String label : labels) {
+        for (int i = 0; i < invite.people(); i++) {
+            String member = invite.member(i);
+            if (member.equals(invite.team.member(0)) && !invite.seatNames.containsKey(member)) continue;
             RadioButton button = new RadioButton(this);
             button.setId(View.generateViewId());
-            button.setText(label);
+            button.setTag(member);
+            button.setText(invite.nameOf(member));
+            button.setSingleLine(false);
             button.setTextSize(LedgerStyle.BODY);
             button.setTextColor(style.ink);
             button.setButtonTintList(selection);

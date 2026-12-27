@@ -52,8 +52,7 @@ final class QuickEntryDrafts {
 
     static String remapPayer(LedgerStore.Trip trip, int removed, String payer) {
         int oldIndex = trip.indexOf(payer);
-        if (oldIndex < 0 || oldIndex == removed) return trip.localPerson;
-        return trip.member(oldIndex > removed ? oldIndex - 1 : oldIndex);
+        return oldIndex < 0 || oldIndex == removed ? trip.localPerson : payer;
     }
 
     /** Keep the note, currency, amount and photo. A split belongs to one seat layout only. */

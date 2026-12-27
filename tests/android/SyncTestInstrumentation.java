@@ -114,10 +114,10 @@ public final class SyncTestInstrumentation extends Instrumentation {
         check("rate precision and per-trip migration", () -> RateMigrationChecks.run(getTargetContext()));
         check("trip settings: concurrent rates, policy guards and participant restore", () -> TripRateChecks.run(store(context())));
         check("prepayments: joining, leaving, revisions, exchange and backups", () -> PrepaymentChecks.run(getTargetContext()));
-        check("itinerary: dated suggestions and reusable notes", () -> ItineraryChecks.run(getTargetContext()));
+        check("consumption time: default, manual and daylight saving boundaries", ConsumptionTimeChecks::run);
         check("consumption wheels: calendar, time, accessibility and narrow layout", () -> ConsumptionWheelChecks.run(this));
         check("touch: visible shape, edges and dragging", () -> ShapeTouchChecks.run(this));
-        check("mid-trip: seat reindex, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
+        check("mid-trip: stable seat IDs, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
         check("member policy: effective AA across revisions, exports, currencies and restores", PolicyAccountingChecks::run);
         check("member settlement: repayments, FX, timeline, rounding and excess payment", MemberBalanceChecks::run);
         check("spending charts: original currencies, supplies, mixed payments and missing quotes",
@@ -332,7 +332,7 @@ public final class SyncTestInstrumentation extends Instrumentation {
                     BackupRoleRegressionChecks.run(getTargetContext()));
             check("travel report: typed categories, exact currency totals and original entry times", LedgerReportChecks::run);
             check("travel statistics UI: current expenses and revisions, pending status and direct card action", () -> PeerUiChecks.runTripStatistics(this));
-            check("note history and categories: local shortcuts stay editable after reopening", () -> PeerUiChecks.runNoteHistory(this));
+            check("plain notes: manual input, categories, time and receipts", () -> PeerUiChecks.runPlainNote(this));
             check("sync details: alternate probes preserve confirmed status without hiding real failures", PeerUiChecks::checkSyncDetailWarnings);
             check("review badge: verified channels, Wi-Fi failure falls back to Bluetooth on tap, and recent contact expires", () -> PeerUiChecks.runRosterRefresh(this));
             check("open team UI: organizer roster and validation are inline", () -> PeerUiChecks.runTeamSetup(this));

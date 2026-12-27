@@ -120,11 +120,7 @@ final class LedgerActions {
     }
 
     void expense(LedgerStore.Trip trip, String payer, CustomSplit split, String note) throws Exception {
-        expense(trip, payer, split, note, null);
-    }
-
-    void expense(LedgerStore.Trip trip, String payer, CustomSplit split, String note, ReceiptImage receipt) throws Exception {
-        expense(trip, payer, split.currency, "", false, split, null, note, receipt);
+        expense(trip, payer, split.currency, "", false, split, null, note, null);
     }
 
     void expense(LedgerStore.Trip trip, String payer, String code, String rawAmount, boolean personal,
@@ -197,7 +193,7 @@ final class LedgerActions {
                     }
                     sharesByCur.put(cur, personalShares);
                 } else {
-                    sharesByCur.put(cur, restoredOrder == null ? trip.team.shares(curTotal, firstPayer, false)
+                    sharesByCur.put(cur, restoredOrder == null ? trip.shares(curTotal, firstPayer, false)
                             : LedgerTotals.evenShares(curTotal, restoredOrder));
                 }
             }
@@ -227,7 +223,7 @@ final class LedgerActions {
         else if (sameSplit) shares = old.getJSONObject("shares");
         else if (personal && payments != null) shares = payments.json();
         else if (!personal && restoredOrder != null) shares = LedgerTotals.evenShares(amount, restoredOrder);
-        else shares = trip.team.shares(amount, payer, personal);
+        else shares = trip.shares(amount, payer, personal);
         return data.put("shares", shares);
     }
 
