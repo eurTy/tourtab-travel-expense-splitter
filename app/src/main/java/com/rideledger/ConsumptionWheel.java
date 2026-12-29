@@ -55,7 +55,8 @@ final class ConsumptionWheel extends View {
     int value() { return value; }
 
     int rowHeight() {
-        return Math.max(style.dp(38), Math.min(style.dp(44), Math.round(textSize * 1.7f)));
+        int minimum = getResources().getConfiguration().screenHeightDp < 700 ? 38 : 44;
+        return Math.max(style.dp(minimum), Math.min(style.dp(48), Math.round(textSize * 1.7f)));
     }
 
     void setRange(int first, int lastValue, int initial) {
@@ -89,7 +90,7 @@ final class ConsumptionWheel extends View {
             float depth = (float) Math.cos(angle);
             float y = center + (float) Math.sin(angle) * pitch / .49f;
             boolean focused = Math.abs(distance) < .5f;
-            paint.setTypeface(focused ? LedgerStyle.MEDIUM : Typeface.DEFAULT);
+            paint.setTypeface(focused ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
             paint.setColor(focused ? style.title : style.muted);
             paint.setAlpha(Math.round(255 * depth * depth));
             int count = canvas.save();

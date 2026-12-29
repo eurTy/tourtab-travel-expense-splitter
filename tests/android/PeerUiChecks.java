@@ -101,6 +101,10 @@ final class PeerUiChecks {
                             && text(root, "还款") != null && text(root, "换汇") != null,
                             "cash actions are missing from the quick-entry page");
                     requireNext(labeledInput(root, "支付金额"), labeledInput(root, "货币"));
+                    DisplayChecks.inputAlignment(root, labeledInput(root, "支付金额"));
+                    ViewGroup titleRow = (ViewGroup) text(root, trip.name).getParent();
+                    require(titleRow.getChildCount() == 1 && titleRow.getPaddingTop() >= style.dp(16),
+                            "entry heading is crowded or still has a sync control");
                     requireNext(labeledInput(root, "货币"), labeledInput(root, "备注（可选）"));
                     amount(root).setText("1.01");
                     require(save.performClick(), "group save action missing");
@@ -507,6 +511,7 @@ final class PeerUiChecks {
                         "multiple payment sheet did not create both member amounts");
                 instrumentation.runOnMainSync(() -> {
                     View dialog = windowWithText("多人付款");
+                    DisplayChecks.inputAlignment(dialog, null);
                     for (String member : Arrays.asList("甲（我）", "乙")) {
                         EditText payment = (EditText) description(dialog, "实付金额，" + member);
                         payment.requestRectangleOnScreen(new Rect(0, 0, payment.getWidth(), payment.getHeight()), true);
@@ -664,11 +669,11 @@ final class PeerUiChecks {
                     View dialog = windowWithText("旅行报告");
                     CurrencyPager pager = (CurrencyPager) description(dialog, "支出统计币种");
                     require(pager != null && "CNY".equals(pager.selectedCode()) &&
-                                    countText(pager, "共 36.50 CNY") == 2 && text(pager, "餐食") != null &&
+                                    reportTotalsMatch(pager, "36.50", "CNY") && text(pager, "餐食") != null &&
                                     text(pager, "交通") == null,
                             "first report page must show both CNY-only denominators");
                     pager.selectCode("JPY");
-                    require("JPY".equals(pager.selectedCode()) && countText(pager, "共 200 JPY") == 2 &&
+                    require("JPY".equals(pager.selectedCode()) && reportTotalsMatch(pager, "200", "JPY") &&
                                     text(pager, "交通") != null && text(pager, "餐食") == null,
                             "report JPY ratios mixed currencies or used two decimal places");
                     TextView original = text(dialog, "原币"), converted = text(dialog, "折算");
@@ -688,7 +693,7 @@ final class PeerUiChecks {
                     }
                     require(original.isSelected() && description(dialog, "分享结算 · 原币") != null &&
                                     description(dialog, "支出统计币种") == pager && "JPY".equals(pager.selectedCode()) &&
-                                    countText(dialog, "共 200 JPY") == 2,
+                                    reportTotalsMatch(pager, "200", "JPY"),
                             "original settlement share disagreed with member mode or recreated the expense pager");
                     require(converted.performClick() && converted.isSelected() &&
                                     description(dialog, "分享结算 · 折算 CNY") != null,
@@ -731,6 +736,7 @@ final class PeerUiChecks {
                 });
                 waitForDialog(instrumentation, "汇率设置", dialog -> text(dialog, "应用") != null &&
                         description(dialog, "选择结算币种") != null, "rate settings are missing");
+                instrumentation.runOnMainSync(() -> DisplayChecks.inputAlignment(windowWithText("汇率设置"), null));
                 clickWindow(instrumentation, "汇率设置", "取消");
                 instrumentation.runOnMainSync(() -> {
                     View window = windowWithText("旅行报告");
@@ -759,12 +765,23 @@ final class PeerUiChecks {
         } finally { other.cleanup(); }
     }
 
+    private static boolean reportTotalsMatch(View pager, String amount, String code) {
+        String value = amount + " " + code;
+        View categories = description(pager, "消费分类，共 " + value);
+        View types = description(pager, "支出类型，共 " + value);
+        return categories instanceof TextView && types instanceof TextView && categories != types
+                && value.contentEquals(((TextView) categories).getText())
+                && code.contentEquals(((TextView) types).getText());
+    }
+
     private static void openTripReport(Activity activity, String tripName) {
         View card = text(activity.getWindow().getDecorView(), tripName);
-        while (card != null && text(card, "查看报告") == null && card.getParent() instanceof View)
+        while (card != null && !(card instanceof TripCard) && card.getParent() instanceof View)
             card = (View) card.getParent();
-        View action = card == null ? null : text(card, "查看报告");
-        require(action != null && action.performClick(), "trip card did not directly open its statistics");
+        View action = card instanceof TripCard ? description(card, "查看报告，" + tripName) : null;
+        require(action instanceof TextView && "报告".contentEquals(((TextView) action).getText())
+                        && action.getVisibility() == View.VISIBLE && action.performClick(),
+                "trip card did not directly open its own statistics");
     }
 
     private static void waitForTripConfirmation(Context context, LedgerStore store, String tripId) {
@@ -880,6 +897,7 @@ final class PeerUiChecks {
                 instrumentation.runOnMainSync(() -> {
                     View editor = windowWithText("编辑记录");
                     require(editor != null, "edit sheet did not open");
+                    DisplayChecks.inputAlignment(editor, null);
                     EditText amount = labeledInput(editor, "支付金额");
                     require("36.00".contentEquals(amount.getText()), "editor did not load original amount");
                     amount.setText("59");
@@ -1016,6 +1034,7 @@ final class PeerUiChecks {
                     View dialog = windowWithText("手动分摊");
                     EditText share = (EditText) description(dialog, "分摊金额，" + trip.nameOf(trip.member(1)));
                     require(share != null, "unregistered teammate did not have a share field");
+                    DisplayChecks.inputAlignment(dialog, null);
                     share.setText("8");
                 });
                 teamExchange(transport(activity).nearby, companion, peer, other);
@@ -1481,7 +1500,7 @@ final class PeerUiChecks {
     private static void checkCashRow(View row, String currency, String amount, String deposits) {
         require(containsText(row, amount + " " + currency) && countViews(row, LedgerCharts.RatioBar.class) == 1,
                 "signed cash or remaining balance track missing for " + amount + " " + currency);
-        TextView figure = text(row, deposits);
+        TextView figure = text(row, "0.00".equals(deposits) ? "—" : deposits);
         require(figure != null && ("累计流入 " + deposits + " " + currency).equals(figure.getContentDescription()),
                 "cash deposits did not track the selected member or currency: " + deposits + " " + currency);
     }
@@ -1545,10 +1564,11 @@ final class PeerUiChecks {
             instrumentation.runOnMainSync(() -> {
                 View dialog = windowWithText("保存");
                 require(dialog != null, "form did not open for " + action);
+                DisplayChecks.inputAlignment(dialog, null);
                 String[] labels = "换汇".equals(action) ? new String[]{"换出货币", "换入货币"} : new String[]{"货币代码"};
                 for (String label : labels) {
                     require(fullyVisible(labeledInput(dialog, label)) &&
-                            fullyVisible(description(dialog, "选择曾用" + label)), "currency field or arrow clipped for " + label);
+                            fullyVisible(description(dialog, "选择曾用" + label)), "currency capsule clipped for " + label);
                 }
                 require(fullyVisible(text(dialog, "保存")), "save action clipped for " + action);
                 if ("换汇".equals(action)) {
@@ -1752,6 +1772,7 @@ final class PeerUiChecks {
                 require(text(root, "生成邀请").performClick(), "create button missing");
                 require(text(root, "请填写旅行名称（最多 80 字）") != null, "validation did not appear inline");
                 requireNext(input(root, "旅行名称"), input(root, "本人名称"));
+                DisplayChecks.inputAlignment(root, null);
                 input(root, "旅行名称").setText("内联组队检查");
                 input(root, "本人名称").setText("　");
                 text(root, "生成邀请").performClick();
@@ -1815,6 +1836,7 @@ final class PeerUiChecks {
                     root.findViewsWithText(fields, "备用令牌", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
                     EditText token = (EditText) fields.stream().filter(view -> view instanceof EditText).findFirst().get();
                     require(token.getHint() == null && token.isShown(), "expanded token field should be visible and have no hint");
+                    DisplayChecks.inputAlignment(root, null);
                     token.setText(conflict);
                     text(root, "读取令牌").performClick();
                     require(input(root, "本人名称").length() == 0, "prefill collided with the organizer");
@@ -1823,6 +1845,7 @@ final class PeerUiChecks {
                     require(text(root, "同行测试") != null && text(root, "2 人小队") != null,
                             "join details not shown inline");
                     require(previous.contentEquals(input(root, "本人名称").getText()), "missing local name on join");
+                    DisplayChecks.inputAlignment(root, null);
                     input(root, "本人名称").setText("");
                     text(root, "确认加入").performClick();
                     require(text(root, "请填写本人名称") != null && input(root, "本人名称").hasFocus(),

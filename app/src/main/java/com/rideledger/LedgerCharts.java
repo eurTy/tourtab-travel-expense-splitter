@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.MotionEvent;
@@ -12,12 +13,40 @@ import android.view.View;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.IntConsumer;
 
 /** Lightweight low-saturation Canvas charts matching TourTab glass surfaces. */
 final class LedgerCharts {
     private LedgerCharts() {}
+
+    /** One display order for expenses and cash. Payment dates, not arrival order or future use
+     * dates, decide when a currency first appeared. A tie is resolved by ISO code. */
+    static Comparator<String> currencyOrder(List<LedgerReview.Row> records) {
+        Map<String, Long> first = new HashMap<>();
+        for (LedgerReview.Row row : records) {
+            LedgerStore.Event event = row.event;
+            if ("exchange".equals(event.kind)) {
+                first.merge(event.data.optString("fromCurrency"), event.at, Math::min);
+                first.merge(event.data.optString("toCurrency"), event.at, Math::min);
+            } else if ("expense".equals(event.kind) && event.data.has("payments")) {
+                try {
+                    for (String code : ExpensePayments.read(event.data).totalsByCurrency().keySet())
+                        first.merge(code, event.at, Math::min);
+                } catch (org.json.JSONException | IllegalArgumentException invalid) {
+                    // An invalid row has no place in the chart. Leave its warning in the ledger.
+                }
+            } else {
+                first.merge(event.data.optString("currency"), event.at, Math::min);
+            }
+        }
+        return Comparator.comparingInt((String code) -> "CNY".equals(code) ? 0 : 1)
+                .thenComparingLong(code -> first.getOrDefault(code, Long.MAX_VALUE))
+                .thenComparing(Comparator.naturalOrder());
+    }
 
     static int categoryColor(Context context, ExpenseCategory category) {
         switch (category) {
@@ -50,7 +79,7 @@ final class LedgerCharts {
     }
 
     static int neutralTone(LedgerStyle style, int index) {
-        int[] alphas = {196, 108, 72, 52};
+        int[] alphas = {220, 94, 156, 55};
         int alpha = alphas[Math.min(Math.abs(index), alphas.length - 1)];
         return Color.argb(alpha, Color.red(style.ink), Color.green(style.ink), Color.blue(style.ink));
     }
@@ -93,7 +122,6 @@ final class LedgerCharts {
 
     /** Interactive animated donut ring with thin gaps and center readout. */
     static final class DonutChartView extends View {
-        private final LedgerStyle style;
         private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint centerTitlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -102,8 +130,7 @@ final class LedgerCharts {
         private List<Slice> slices = Collections.emptyList();
         private float[] sweeps = new float[0];
         private double total;
-        private String defaultTitle = "";
-        private String defaultSub = "";
+        private String currency = "";
         private int selectedIndex = -1;
         private float progress = 1f;
         private ValueAnimator animator;
@@ -111,19 +138,16 @@ final class LedgerCharts {
 
         DonutChartView(Context context, LedgerStyle style) {
             super(context);
-            this.style = style;
             arcPaint.setStyle(Paint.Style.STROKE);
             arcPaint.setStrokeCap(Paint.Cap.BUTT);
             trackPaint.setStyle(Paint.Style.STROKE);
             trackPaint.setColor(style.soft);
             centerTitlePaint.setColor(style.title);
             centerTitlePaint.setTextAlign(Paint.Align.CENTER);
-            centerTitlePaint.setTypeface(LedgerStyle.MEDIUM);
-            centerTitlePaint.setTextSize(dp(12) * getResources().getDisplayMetrics().scaledDensity / getResources().getDisplayMetrics().density);
+            centerTitlePaint.setTypeface(Typeface.DEFAULT_BOLD);
             centerSubPaint.setColor(style.muted);
             centerSubPaint.setTextAlign(Paint.Align.CENTER);
             centerSubPaint.setTypeface(Typeface.DEFAULT);
-            centerSubPaint.setTextSize(dp(10) * getResources().getDisplayMetrics().scaledDensity / getResources().getDisplayMetrics().density);
             setClickable(true);
             setFocusable(true);
         }
@@ -139,7 +163,7 @@ final class LedgerCharts {
             invalidate();
         }
 
-        void setData(List<Slice> data, String centerTitle, String centerSub, boolean animate) {
+        void setData(List<Slice> data, String currency, boolean animate) {
             List<Slice> copy = new ArrayList<>();
             double sum = 0d;
             for (Slice slice : data) {
@@ -151,8 +175,7 @@ final class LedgerCharts {
             slices = copy;
             total = sum;
             sweeps = sliceSweeps(copy, sum);
-            defaultTitle = centerTitle == null ? "" : centerTitle;
-            defaultSub = centerSub == null ? "" : centerSub;
+            this.currency = currency;
             selectedIndex = -1;
             if (animator != null) animator.cancel();
             if (animate && ValueAnimator.areAnimatorsEnabled() && total > 0d) {
@@ -173,8 +196,8 @@ final class LedgerCharts {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float baseStroke = dp(10);
-            float activeStroke = dp(13);
+            float baseStroke = dp(9);
+            float activeStroke = dp(12);
             float pad = activeStroke / 2f + dp(2);
             float size = Math.min(getWidth(), getHeight()) - pad * 2f;
             if (size <= 0) return;
@@ -203,32 +226,24 @@ final class LedgerCharts {
                 }
             }
 
-            String titleText = defaultTitle;
-            String subText = defaultSub;
-            if (selectedIndex >= 0 && selectedIndex < slices.size() && total > 0d) {
-                Slice active = slices.get(selectedIndex);
-                // Use the same group allocation as the legend, even on half-point ties.
-                titleText = active.percentText.isEmpty() ? active.valueText : active.percentText;
-                // The currency must remain visible even while a slice is highlighted.
-                subText = defaultSub;
-            }
+            // The amount is already above the ring. Keep its unit legible, even for long amounts.
+            boolean picked = selectedIndex >= 0 && selectedIndex < slices.size();
+            String titleText = picked ? slices.get(selectedIndex).percentText : currency;
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
             float sp = getResources().getDisplayMetrics().scaledDensity;
-            centerTitlePaint.setTextSize(Math.min(13f * sp, dp(16)));
+            centerTitlePaint.setTextSize(Math.min((picked ? 13f : 15f) * sp, dp(18)));
             centerSubPaint.setTextSize(Math.min(10.5f * sp, dp(12)));
-            // Keep the exact total in the header. A long value must never cross the ring.
-            float available = size - activeStroke - dp(10);
-            if (selectedIndex < 0 && !subText.isEmpty() && centerTitlePaint.measureText(titleText) > available) {
-                titleText = subText;
-                subText = "";
-            }
-            if (subText.isEmpty()) {
+            float available = size - activeStroke - dp(8);
+            float desired = centerTitlePaint.measureText(titleText);
+            if (desired > available && available > 0f)
+                centerTitlePaint.setTextSize(centerTitlePaint.getTextSize() * available / desired);
+            if (!picked) {
                 float offset = (centerTitlePaint.descent() + centerTitlePaint.ascent()) / 2f;
                 canvas.drawText(titleText, cx, cy - offset, centerTitlePaint);
             } else {
                 canvas.drawText(titleText, cx, cy - dp(1), centerTitlePaint);
-                canvas.drawText(subText, cx, cy + dp(12), centerSubPaint);
+                canvas.drawText(currency, cx, cy + dp(12), centerSubPaint);
             }
         }
 
@@ -277,6 +292,43 @@ final class LedgerCharts {
         }
     }
 
+    /** One track for the expense types of a single currency, with gaps only at internal boundaries. */
+    static final class CompositionBar extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path outline = new Path();
+        private final float[] shares;
+        private final int[] colors;
+        private final float halfGap;
+
+        CompositionBar(Context context, LedgerStyle style, float[] shares, int[] colors) {
+            super(context);
+            this.shares = shares;
+            this.colors = colors;
+            halfGap = style.dp(1);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            outline.rewind();
+            outline.addRoundRect(0, 0, width, height, height / 2f, height / 2f, Path.Direction.CW);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int state = canvas.save();
+            canvas.clipPath(outline);
+            float left = 0;
+            for (int i = 0; i < shares.length; i++) {
+                float right = Math.min(getWidth(), left + shares[i] * getWidth());
+                float inset = Math.min(halfGap, (right - left) / 4f);
+                paint.setColor(colors[i]);
+                canvas.drawRect(left == 0 ? 0 : left + inset, 0,
+                        i == shares.length - 1 ? getWidth() : right - inset, getHeight(), paint);
+                left = right;
+            }
+            canvas.restoreToCount(state);
+        }
+    }
+
     /** Thin rounded horizontal proportional bar for categories, member comparisons, and cash mini-bars. */
     static final class RatioBar extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -299,7 +351,7 @@ final class LedgerCharts {
 
         private RatioBar(Context context, LedgerStyle style, int fillColor, float ratio, float minFillHeightRatio) {
             super(context);
-            trackColor = style.soft;
+            trackColor = style.divider;
             this.minFillHeightRatio = minFillHeightRatio;
             this.fillColor = fillColor;
             setRatio(ratio, fillColor, true);

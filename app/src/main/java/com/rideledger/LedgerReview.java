@@ -60,14 +60,13 @@ final class LedgerReview {
             this.receipt = receipt;
             this.receiptPending = receiptPending;
             localRow = event.localRow;
-            label = (consumption.isEmpty() ? time : "付款 " + time + " · 消费 " + consumption)
+            label = (consumption.isEmpty() ? time : "消费 " + consumption + " · 付款 " + time)
                     + "  " + exportLine + (split.isEmpty() ? "" : "\n分摊：" + split) +
                     (note.isEmpty() ? "" : "\n" + ExpenseCategory.visibleNote(note));
         }
 
-        String displayTime() {
-            if (consumption.isEmpty()) return time;
-            return (ExpenseTime.at(event) > System.currentTimeMillis() ? "预付 · " : "消费 · ") + consumption;
+        String recordTime() {
+            return consumption.isEmpty() ? time : consumption;
         }
     }
 
@@ -151,6 +150,8 @@ final class LedgerReview {
             includesReceipts |= receipt != null;
             conflicts |= !event.financialOptions.isEmpty();
         }
+        // Only sort the display snapshot. The ledger and the sync cursor keep their original order.
+        recordRows.sort((a, b) -> ExpenseTime.NEWEST_FIRST.compare(a.event, b.event));
         records = Collections.unmodifiableList(recordRows);
         cashDeposits = Collections.unmodifiableMap(depositsByCurrency);
         cashInflows = Collections.unmodifiableMap(inflowsByCurrency);

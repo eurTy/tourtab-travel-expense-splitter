@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 
 /** Built-in numeric pad with live addition/subtraction and a responsive currency code keyboard. */
 final class LedgerKeyboard extends LinearLayout {
-    private static final int KEY_HEIGHT = 48;
+    private static final int KEY_HEIGHT = 50;
     private static final int ROW_GAP = 6;
     private enum KeyFace { INPUT, LETTER, UTILITY, OPERATOR, ACTION }
 
@@ -33,7 +33,7 @@ final class LedgerKeyboard extends LinearLayout {
     private final LinearLayout englishPad;
     private final TextView numericAction;
     private final TextView englishAction;
-    private TextView exprPreview;
+    private TextView exprPreview, exprResult;
     private FormInput.AmountField previewField;
     private final ViewTreeObserver.OnGlobalFocusChangeListener focusChanged = (oldView, newView) -> updateVisibility();
     private final ViewTreeObserver.OnGlobalLayoutListener insetsChanged = this::avoidOverlappingKeyboards;
@@ -49,20 +49,24 @@ final class LedgerKeyboard extends LinearLayout {
         this.focusSink = focusSink;
         this.onVisibilityChanged = onVisibilityChanged;
         setOrientation(VERTICAL);
-        setBackground(style.glass(LedgerStyle.CARD_RADIUS));
+        setBackground(style.glass(17));
+        ShapeTouch.clipTopCorners(this, style.dp(17));
         setVisibility(GONE);
 
         FrameLayout deck = new FrameLayout(context);
+        deck.setClipChildren(false);
         deck.setPadding(style.dp(8), style.dp(8), style.dp(8), style.dp(10));
         addView(deck, new LayoutParams(-1, -2));
 
         numericPad = new LinearLayout(context);
+        numericPad.setClipChildren(false);
         numericPad.setOrientation(VERTICAL);
         numericAction = buildActionKey();
         buildNumericPad();
         deck.addView(numericPad, new FrameLayout.LayoutParams(-1, -2));
 
         englishPad = new LinearLayout(context);
+        englishPad.setClipChildren(false);
         englishPad.setOrientation(VERTICAL);
         englishPad.setVisibility(GONE);
         englishAction = buildActionKey();
@@ -76,14 +80,30 @@ final class LedgerKeyboard extends LinearLayout {
         exprBar.setOrientation(HORIZONTAL);
         exprBar.setGravity(Gravity.CENTER_VERTICAL);
         exprBar.setBaselineAligned(false);
-        exprPreview = style.text("快捷算式", LedgerStyle.CAPTION, style.muted);
+        exprBar.setClipChildren(false);
+        exprPreview = style.text("快捷算式", LedgerStyle.LABEL, style.muted);
         exprPreview.setFontFeatureSettings("tnum");
         exprPreview.setSingleLine(true);
         exprPreview.setEllipsize(TextUtils.TruncateAt.START);
-        exprPreview.setPaddingRelative(style.dp(10), 0, style.dp(6), 0);
-        exprBar.addView(exprPreview, new LayoutParams(0, -2, 1f));
+        exprResult = style.text("", LedgerStyle.LABEL, style.muted);
+        exprResult.setFontFeatureSettings("tnum");
+        exprResult.setSingleLine(true);
+        exprResult.setEllipsize(TextUtils.TruncateAt.START);
+        LinearLayout expression = new LinearLayout(getContext()) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec) - getPaddingStart() - getPaddingEnd();
+                int result = Math.min(Math.max(0, width * 2 / 3), LedgerStyle.textWidth(exprResult));
+                int previewWidth = Math.max(0, width - result);
+                if (exprPreview.getMaxWidth() != previewWidth) exprPreview.setMaxWidth(previewWidth);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        expression.setPaddingRelative(style.dp(10), 0, style.dp(6), 0);
+        expression.addView(exprPreview, new LayoutParams(-2, -2));
+        expression.addView(exprResult, new LayoutParams(-2, -2));
+        exprBar.addView(expression, new LayoutParams(0, -2, 1f));
 
-        int opW = style.dp(44), opH = style.dp(44);
+        int opW = style.dp(53), opH = style.dp(46);
         for (String op : new String[]{"+", "-"}) {
             TextView key = keyView(op, 21, KeyFace.OPERATOR);
             key.setContentDescription("+".equals(op) ? "加" : "减");
@@ -102,9 +122,10 @@ final class LedgerKeyboard extends LinearLayout {
                 {"7", "8", "9", "000"},
                 {".", "0", "⌄", "ACTION"}
         };
-        int keyHeight = style.dp(KEY_HEIGHT);
+        int keyHeight = style.dp(getResources().getConfiguration().screenHeightDp < 700 ? 46 : KEY_HEIGHT);
         for (int r = 0; r < rows.length; r++) {
             LinearLayout row = new LinearLayout(getContext());
+            row.setClipChildren(false);
             row.setOrientation(HORIZONTAL);
             row.setBaselineAligned(false);
             LayoutParams rowParams = new LayoutParams(-1, keyHeight);
@@ -149,13 +170,14 @@ final class LedgerKeyboard extends LinearLayout {
     private void buildEnglishPad() {
         int rowGap = style.dp(ROW_GAP);
         int keyGap = style.dp(3);
-        int keyHeight = style.dp(KEY_HEIGHT);
+        int keyHeight = style.dp(48);
         // Each row uses ten equal units and nine gaps at the actual panel width.
         // Half-pitch offsets keep the home and bottom rows centered even inside a sheet.
         String[] qwerty = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
         englishPad.setLayoutDirection(LAYOUT_DIRECTION_LTR);
         for (int r = 0; r < qwerty.length; r++) {
             LinearLayout row = new LinearLayout(getContext());
+            row.setClipChildren(false);
             row.setOrientation(HORIZONTAL);
             row.setBaselineAligned(false);
             LayoutParams rowParams = new LayoutParams(-1, keyHeight);
@@ -233,24 +255,45 @@ final class LedgerKeyboard extends LinearLayout {
         // Single-line text scrolls horizontally and can push a centered foreground icon off the key.
         if (!icon) view.setSingleLine(true);
         view.setIncludeFontPadding(false);
-        if (face == KeyFace.LETTER) view.setHorizontallyScrolling(false);
         if (face == KeyFace.LETTER || (!icon && getResources().getConfiguration().fontScale > 1.2f)) {
+            view.setHorizontallyScrolling(false);
             view.setAutoSizeTextTypeUniformWithConfiguration(10, sp, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         }
         LedgerStyle.pressFeedback(view);
         view.setFocusable(false);
         view.setFocusableInTouchMode(false);
-        int radius = face == KeyFace.LETTER ? 8 : face == KeyFace.OPERATOR || face == KeyFace.ACTION
-                ? LedgerStyle.PILL_RADIUS : LedgerStyle.CONTROL_RADIUS;
-        boolean input = face == KeyFace.INPUT || face == KeyFace.LETTER;
-        int fill = face == KeyFace.ACTION ? style.primary : input ? style.selected : style.soft;
-        view.setBackground(style.ripple(style.rounded(fill, input ? style.stroke : 0, radius), radius));
+        int radius = face == KeyFace.LETTER ? 8 : 13;
+        if (face == KeyFace.ACTION) {
+            view.setBackground(style.ripple(style.rounded(style.primary, 0, radius), radius));
+        } else if (face == KeyFace.UTILITY) {
+            view.setBackground(style.ripple(style.rounded(style.soft, style.divider, radius), radius));
+        } else {
+            style.raisedControl(view, radius);
+            view.setElevation(style.dp(2));
+        }
         view.setPadding(0, 0, 0, 0);
         if (icon) {
-            view.setForeground("⌫".equals(label) ? backspaceIcon() : getContext().getDrawable(R.drawable.ic_ledger_down));
+            view.setForeground("⌫".equals(label) ? backspaceIcon() : hideKeyboardIcon());
             view.setForegroundGravity(Gravity.CENTER);
         }
         return view;
+    }
+
+    private ShapeDrawable hideKeyboardIcon() {
+        Path path = new Path();
+        path.addRoundRect(2, 4, 22, 16, 1.5f, 1.5f, Path.Direction.CW);
+        for (int y : new int[]{7, 10}) {
+            for (int x = 6; x <= 18; x += 3) {
+                path.moveTo(x, y);
+                path.lineTo(x + .1f, y);
+            }
+        }
+        path.moveTo(8, 13);
+        path.lineTo(16, 13);
+        path.moveTo(9, 19);
+        path.lineTo(12, 21.5f);
+        path.lineTo(15, 19);
+        return lineIcon(path);
     }
 
     private ShapeDrawable backspaceIcon() {
@@ -267,6 +310,10 @@ final class LedgerKeyboard extends LinearLayout {
         path.lineTo(17, 15);
         path.moveTo(17, 9);
         path.lineTo(11, 15);
+        return lineIcon(path);
+    }
+
+    private ShapeDrawable lineIcon(Path path) {
         ShapeDrawable icon = new ShapeDrawable(new PathShape(path, 24, 24));
         icon.setIntrinsicWidth(style.dp(24));
         icon.setIntrinsicHeight(style.dp(24));
@@ -314,7 +361,11 @@ final class LedgerKeyboard extends LinearLayout {
         if (previewField == field) return;
         if (previewField != null) previewField.setPreview(null);
         previewField = field;
-        if (field != null) field.setPreview(exprPreview::setText);
+        if (field != null) field.setPreview(expression -> {
+            exprPreview.setText(expression);
+            boolean complete = !expression.isEmpty() && Character.isDigit(expression.charAt(expression.length() - 1));
+            exprResult.setText(complete ? " = " + field.getText() : "");
+        });
     }
 
     private void updateVisibility() {

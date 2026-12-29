@@ -63,6 +63,8 @@ public final class SyncTestInstrumentation extends Instrumentation {
                 check("segmented controls", () -> runOnMainSync(() -> SelectionTrackChecks.run(getTargetContext())));
                 check("cash currency strip", () -> runOnMainSync(() -> PeerUiChecks.checkCashCurrencyStrip(getTargetContext())));
                 check("currency pager", () -> runOnMainSync(() -> CurrencyPagerChecks.run(getTargetContext())));
+            } else if (arguments.containsKey("display")) {
+                checkDisplay();
             } else if (arguments.containsKey("settlementShare")) {
                 check("settlement share exports a PNG through a read-only URI", () -> SettlementShareChecks.run(getTargetContext()));
             } else if (arguments.containsKey("bleRecovery")) {
@@ -110,10 +112,24 @@ public final class SyncTestInstrumentation extends Instrumentation {
         LedgerStore store = new LedgerStore(context); stores.add(store); return store;
     }
 
+    private void checkDisplay() {
+        check("input layout: stable Chinese and Latin entry, centered amounts and currencies",
+                () -> runOnMainSync(() -> DisplayChecks.typing(getTargetContext())));
+        check("trip cards: reveal, close, clipping and touch isolation",
+                () -> runOnMainSync(() -> DisplayChecks.tripActions(getTargetContext())));
+        check("spending summary: original amounts, selected page and incomplete quotes",
+                () -> runOnMainSync(() -> DisplayChecks.spending(getTargetContext())));
+        check("expense category chips: narrow viewports, large text, stable selection and manual note",
+                () -> runOnMainSync(() -> DisplayChecks.shortcuts(getTargetContext())));
+        check("single-currency payment and split totals: visible code after reflow",
+                () -> runOnMainSync(() -> DisplayChecks.paymentCurrency(getTargetContext())));
+    }
+
     private void runChecks(JSONObject fixture, Bundle result) throws Exception {
         check("rate precision and per-trip migration", () -> RateMigrationChecks.run(getTargetContext()));
         check("trip settings: concurrent rates, policy guards and participant restore", () -> TripRateChecks.run(store(context())));
         check("prepayments: joining, leaving, revisions, exchange and backups", () -> PrepaymentChecks.run(getTargetContext()));
+        check("record order: consumption first, payment fallback, time zones and CSV", LedgerReportChecks::recordTimeline);
         check("consumption time: default, manual and daylight saving boundaries", ConsumptionTimeChecks::run);
         check("consumption wheels: calendar, time, accessibility and narrow layout", () -> ConsumptionWheelChecks.run(this));
         check("touch: visible shape, edges and dragging", () -> ShapeTouchChecks.run(this));
@@ -128,6 +144,7 @@ public final class SyncTestInstrumentation extends Instrumentation {
                 () -> runOnMainSync(() -> CurrencyPagerChecks.run(getTargetContext())));
         check("segmented controls: drag, edges, cancellation and vertical scrolling",
                 () -> runOnMainSync(() -> SelectionTrackChecks.run(getTargetContext())));
+        checkDisplay();
         check("form sheets: system and custom keyboard bounds", () -> SheetInsetsChecks.run(this));
         check("settlement share exports a PNG through a read-only URI", () -> SettlementShareChecks.run(getTargetContext()));
         String invite = fixture.getString("inviteA");

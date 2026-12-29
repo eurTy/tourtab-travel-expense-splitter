@@ -8,7 +8,6 @@ import java.io.Writer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -35,15 +34,14 @@ final class LedgerCsv {
             if (!receipt.digest.isEmpty()) receipts.put(receipt.eventId, receipt);
         }
         LedgerStore.Summary summary = snapshot.totals();
-        List<LedgerStore.Event> records = summary.visible;
+        List<LedgerStore.Event> records = new ArrayList<>(summary.visible);
         // Append only when needed so existing ledger exports retain the same column positions.
         boolean timed = records.stream().anyMatch(ExpenseTime::tagged);
         if (timed) {
             header.add("消费时间");
             header.add("消费时区");
         }
-        records.sort(Comparator.comparingLong((LedgerStore.Event event) -> event.at)
-                .thenComparing(event -> event.id).reversed());
+        records.sort(ExpenseTime.NEWEST_FIRST);
         SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
 
         writer.write('\ufeff');

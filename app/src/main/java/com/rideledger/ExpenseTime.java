@@ -8,12 +8,15 @@ import org.json.JSONObject;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.TimeZone;
 
-/** A payment is always booked at event.at. Only allocation and consumption reports use this override. */
+/** The ledger books cash at event.at. Allocation and the record timeline use the consumption time. */
 final class ExpenseTime {
     static final String TIME = "consumptionAt";
+    static final Comparator<Event> NEWEST_FIRST = Comparator.comparingLong(ExpenseTime::at)
+            .thenComparing(event -> event.id).reversed();
     private static final String ZONE = "consumptionZone";
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.CHINA);
 

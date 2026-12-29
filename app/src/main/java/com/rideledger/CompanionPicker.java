@@ -37,6 +37,8 @@ final class CompanionPicker extends LinearLayout {
         this.size = size;
         manager = new CompanionManager(activity, style, profiles, this::reload);
         setOrientation(VERTICAL);
+        style.panel(this, LedgerStyle.CARD_RADIUS);
+        setPadding(style.dp(17), style.dp(6), style.dp(17), style.dp(4));
         reload();
     }
 
@@ -59,28 +61,23 @@ final class CompanionPicker extends LinearLayout {
         people = profiles.list(false);
         removeAllViews();
         rows.clear();
+        setVisibility(VISIBLE);
         if (!people.isEmpty()) {
-            TextView label = style.text("历史同伴", LedgerStyle.LABEL, style.muted);
-            label.setTypeface(LedgerStyle.MEDIUM);
-            Button manage = style.button("管理", LedgerStyle.Action.QUIET, manager::show);
+            TextView label = style.sectionHeading("历史同伴");
+            Button manage = CompanionManager.link(style, "管理", manager::show);
             manage.setContentDescription("管理旅伴");
             addView(style.fittingRow(label, manage), new LayoutParams(-1, -2));
-            LinearLayout list = new LinearLayout(activity);
-            list.setOrientation(VERTICAL);
-            list.setBackground(style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS));
-            list.setClipToOutline(true);
-            addView(list, new LayoutParams(-1, -2));
             for (CompanionProfiles.Profile person : people) {
-                if (!rows.isEmpty()) style.divider(list);
-                LinearLayout row = CompanionManager.row(activity, style, person, false, () -> toggle(person.id));
+                if (!rows.isEmpty()) style.divider(this);
+                LinearLayout row = CompanionManager.row(activity, style, person, () -> toggle(person.id));
                 rows.put(person.id, row);
-                list.addView(row, new LayoutParams(-1, -2));
+                addView(row, new LayoutParams(-1, -2));
             }
         } else if (!profiles.list(true).isEmpty()) {
             LayoutParams params = new LayoutParams(-2, -2);
             params.gravity = Gravity.END;
-            addView(style.button("管理旅伴", LedgerStyle.Action.QUIET, manager::show), params);
-        }
+            addView(CompanionManager.link(style, "管理旅伴", manager::show), params);
+        } else setVisibility(GONE);
         reconcile();
     }
 

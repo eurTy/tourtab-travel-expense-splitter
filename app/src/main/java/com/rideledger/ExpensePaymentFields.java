@@ -28,6 +28,7 @@ final class ExpensePaymentFields extends LinearLayout {
         this.currency = currency;
         this.style = style;
         setOrientation(VERTICAL);
+        setClipChildren(false);
         String fallbackCode = safeCode(initialCurrency, safeCode(currency.get(), "CNY"));
         rows = new PaymentRow[trip.people()];
         for (int i = 0; i < trip.people(); i++) {
@@ -36,17 +37,19 @@ final class ExpensePaymentFields extends LinearLayout {
                     ? safeCode(initial.currencyOf(member, fallbackCode), fallbackCode)
                     : fallbackCode;
 
-            PaymentRow row = new PaymentRow(activity, forms, style, trip.id, rowCode);
+            PaymentRow row = new PaymentRow(activity, forms, style, trip.id, rowCode, i);
             long value = initial == null ? 0 : initial.minor(member);
             if (value > 0) row.amount.setText(Money.amountText(value, rowCode));
             rows[i] = row;
             if (i > 0) FormInput.next(rows[i - 1].amount, row.amount);
             LayoutParams spacing = new LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-            spacing.bottomMargin = style.dp(LedgerStyle.CONTROL_GAP);
+            spacing.bottomMargin = style.dp(2);
             addView(row, spacing);
         }
         FormInput.done(rows[rows.length - 1].amount);
+        style.divider(this);
         total = new PaymentTotalsView(activity, style, true);
+        total.setPadding(0, style.dp(12), 0, style.dp(4));
         addView(total, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         updateRoster(trip);
         TextWatcher watcher = new TextWatcher() {
@@ -77,7 +80,7 @@ final class ExpensePaymentFields extends LinearLayout {
             String member = trip.member(i);
             String name = trip.nameOf(member) + (member.equals(trip.localPerson) ? "（我）" : "");
             PaymentRow row = rows[i];
-            row.name.setText(name);
+            row.person.bind(name);
             row.amount.setContentDescription("实付金额，" + name);
             row.currency.field.setContentDescription("货币，" + name);
         }
@@ -114,42 +117,70 @@ final class ExpensePaymentFields extends LinearLayout {
             int controlWidth = 0;
             int gap = style.dp(LedgerStyle.CONTROL_GAP);
             for (PaymentRow row : rows) {
-                nameWidth = Math.max(nameWidth, LedgerStyle.textWidth(row.name));
-                int amountWidth = Math.max(LedgerStyle.textWidth(row.amount, "000000.00"), row.amountWidth());
+                nameWidth = Math.max(nameWidth, row.person.desiredWidth());
+                int amountWidth = Math.max(style.dp(available < style.dp(330) ? 90 : 111), row.amountWidth());
                 controlWidth = Math.max(controlWidth, amountWidth + row.currencyWidth + gap);
             }
-            boolean nameAbove = nameWidth > available / 3 || nameWidth + controlWidth > available;
-            for (PaymentRow row : rows) {
-                boolean currencyBelow = row.amountWidth() + row.currencyWidth + gap > available;
-                row.fit(nameAbove ? MATCH_PARENT : nameWidth, currencyBelow);
-            }
+            // Share column boundaries even if only one member has a long name or a large amount.
+            boolean nameAbove = nameWidth + controlWidth > available;
+            for (PaymentRow row : rows)
+                row.fit(nameAbove ? MATCH_PARENT : available - controlWidth, controlWidth > available);
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
 
-    private static final class PaymentRow extends LinearLayout {
+    static final class MemberLabel extends LinearLayout {
         final TextView name;
+        private final LedgerStyle style;
+        private final int seat;
+
+        MemberLabel(Activity activity, LedgerStyle style, int seat) {
+            super(activity);
+            this.style = style;
+            this.seat = seat;
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBaselineAligned(false);
+            name = style.text("", style.windowWidth() < style.dp(370) ? 14 : 15, style.title);
+            name.setTypeface(LedgerStyle.MEDIUM);
+            name.setPaddingRelative(style.dp(8), 0, style.dp(8), 0);
+            addView(name, new LayoutParams(0, WRAP_CONTENT, 1));
+        }
+
+        void bind(String display) {
+            if (getChildCount() == 2) {
+                if (display.contentEquals(name.getText())) return;
+                removeViewAt(0);
+            }
+            addView(style.memberAvatar(display, seat, 30), 0, new LayoutParams(style.dp(30), style.dp(30)));
+            name.setText(display);
+        }
+
+        int desiredWidth() { return style.dp(30) + LedgerStyle.textWidth(name); }
+    }
+
+    private static final class PaymentRow extends LinearLayout {
+        final MemberLabel person;
         final EditText amount;
         final LedgerForms.CurrencyInput currency;
         final LinearLayout controls;
         final int currencyWidth, gap;
 
-        PaymentRow(Activity activity, LedgerForms forms, LedgerStyle style, String tripId, String currencyCode) {
+        PaymentRow(Activity activity, LedgerForms forms, LedgerStyle style, String tripId, String currencyCode, int seat) {
             super(activity);
             gap = style.dp(LedgerStyle.CONTROL_GAP);
             setGravity(Gravity.CENTER_VERTICAL);
             setBaselineAligned(false);
-            name = style.text("", LedgerStyle.LABEL, style.muted);
-            name.setPaddingRelative(0, 0, gap, 0);
-            addView(name, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+            setClipChildren(false);
+            setMinimumHeight(style.dp(68));
+            person = new MemberLabel(activity, style, seat);
+            addView(person, new LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
 
             controls = new LinearLayout(activity);
             controls.setGravity(Gravity.CENTER_VERTICAL);
             controls.setBaselineAligned(false);
-            amount = forms.field(name, "0", true);
-            amount.setTextSize(LedgerStyle.LABEL);
-            amount.setFontFeatureSettings("tnum");
-            amount.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            controls.setClipChildren(false);
+            amount = forms.field(person.name, "0", true);
+            forms.sheetAmount(amount);
             controls.addView(amount, new LayoutParams(0, WRAP_CONTENT, 1));
             currency = forms.inlineCurrencyField(controls, tripId, currencyCode);
             currencyWidth = currency.row.getLayoutParams().width;
@@ -161,9 +192,10 @@ final class ExpensePaymentFields extends LinearLayout {
         void fit(int nameWidth, boolean currencyBelow) {
             boolean nameAbove = nameWidth == MATCH_PARENT;
             int direction = nameAbove ? VERTICAL : HORIZONTAL;
-            if (getOrientation() != direction || name.getLayoutParams().width != nameWidth) {
+            if (getOrientation() != direction || person.getLayoutParams().width != nameWidth) {
                 setOrientation(direction);
-                name.setLayoutParams(new LayoutParams(nameWidth, WRAP_CONTENT));
+                person.setLayoutParams(new LayoutParams(nameWidth, WRAP_CONTENT));
+                person.setPadding(0, nameAbove ? gap : 0, 0, nameAbove ? gap : 0);
                 controls.setLayoutParams(new LayoutParams(nameAbove ? MATCH_PARENT : 0, WRAP_CONTENT, nameAbove ? 0 : 1));
             }
             int controlDirection = currencyBelow ? VERTICAL : HORIZONTAL;

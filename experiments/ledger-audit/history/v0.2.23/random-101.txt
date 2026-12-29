@@ -1,0 +1,6 @@
+seed=20261202, java=17.0.21.1
+WORKED_PASS CNY 36+23, B repays 10, B pays USD 10 equally, A exchanges 10 CNY for 1 USD: A pays B 22.00 CNY at USD/CNY 7
+INPUT_REJECTED CNY 1.234 -> ArithmeticException (Rounding necessary)
+INPUT_REJECTED JPY 0.5 -> ArithmeticException (Rounding necessary)
+OBSERVATION 100 x 100 JPY split 3 ways by the app: [3400, 3300, 3300]
+PASS {"base_expense":12922,"base_opening":2534,"personalExpensePayloads":4709,"reports":101,"sharedExpensePayloads":4839,"deletions":2078,"fxConversions":1212,"customExpensePayloads":4823,"validatedEvents":27599,"replayedEditDeleteOperations":4670,"snapshotProjections":202,"base_transfer":2319,"boundaryChecks":72,"edits":2592,"csvExports":101,"base_topup":2560,"multiPayerExpensePayloads":6302,"randomTrips":101,"base_exchange":2588,"overflowGuards":1,"csvDataRows":20845}

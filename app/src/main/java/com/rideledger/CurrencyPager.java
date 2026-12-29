@@ -27,7 +27,6 @@ final class CurrencyPager extends FrameLayout {
     private final Function<String, View> createPage;
     private final Consumer<String> onSelected;
     private final LedgerStyle style;
-    private final Paint dots = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int slop;
     private View current, incoming;
     private int index, direction;
@@ -47,7 +46,6 @@ final class CurrencyPager extends FrameLayout {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setFocusable(codes.size() > 1);
         setClipToPadding(false);
-        setPadding(0, 0, 0, codes.size() > 1 ? style.dp(14) : 0);
         current = page(index);
         describe();
     }
@@ -213,23 +211,27 @@ final class CurrencyPager extends FrameLayout {
         setMeasuredDimension(getMeasuredWidth(), resolveSize(height + getPaddingBottom(), heightSpec));
     }
 
-    @Override protected void dispatchDraw(Canvas canvas) {
-        super.dispatchDraw(canvas);
-        if (codes.size() < 2) return;
-        float spacing = style.dp(10), radius = style.dp(2);
-        float position = index - (incoming == null ? 0 : offset / Math.max(1, getWidth()));
-        float y = getHeight() - style.dp(5);
-        int count = Math.min(codes.size(), 5);
-        float first = Math.max(0, Math.min(codes.size() - count, position - 2));
-        float left = (getWidth() - (count - 1) * spacing) / 2f;
-        dots.setColor(style.muted);
-        dots.setAlpha(80);
-        for (int i = 0; i < count; i++) {
-            boolean more = (i == 0 && first > 0) || (i == count - 1 && first + count < codes.size());
-            canvas.drawCircle(left + i * spacing, y, more ? radius * .65f : radius, dots);
-        }
-        dots.setColor(style.ink);
-        canvas.drawCircle(left + (position - first) * spacing, y, radius, dots);
+    /** Belongs below the ring rather than the entire legend. Moves with its page. */
+    static View indicator(Context context, LedgerStyle style, int total, int selected) {
+        return new View(context) {
+            private final Paint dots = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                int count = Math.min(total, 5);
+                int first = Math.max(0, Math.min(total - count, selected - count / 2));
+                float radius = style.dp(5) * .5f, gap = style.dp(5), active = style.dp(14);
+                float x = (getWidth() - (count - 1) * (2 * radius + gap) - active) / 2f;
+                float y = getHeight() / 2f;
+                for (int i = 0; i < count; i++) {
+                    boolean marked = first + i == selected;
+                    boolean more = i == 0 && first > 0 || i == count - 1 && first + count < total;
+                    float w = marked ? active : radius * 2f;
+                    dots.setColor(style.muted);
+                    dots.setAlpha(marked ? 255 : more ? 56 : 96);
+                    canvas.drawRoundRect(x, y - radius, x + w, y + radius, radius, radius, dots);
+                    x += w + gap;
+                }
+            }
+        };
     }
 
     @Override protected void onDetachedFromWindow() {

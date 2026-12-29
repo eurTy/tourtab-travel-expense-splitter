@@ -219,7 +219,6 @@ final class SettlementSheet {
         input.setId(View.generateViewId());
         input.setContentDescription(targetCode + " 兑 " + source + " 的汇率");
         caption.setLabelFor(input.getId());
-        input.setGravity(Gravity.CENTER);
         input.setHint("汇率");
         input.setText(previous);
         style.input(input);

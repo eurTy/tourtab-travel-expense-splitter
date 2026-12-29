@@ -183,7 +183,6 @@ final class LedgerForms {
             EditText input = new FormInput.AmountField(activity);
             input.setId(View.generateViewId());
             name.setLabelFor(input.getId());
-            input.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             input.setHint("0");
             style.input(input);
             if (originalShares != null && originalShares.optLong(member) != 0)
@@ -443,10 +442,7 @@ final class LedgerForms {
         currency.caption.setPaddingRelative(0, 0, dp(LedgerStyle.CONTROL_GAP), 0);
         currency.caption.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         targetLine.setGravity(Gravity.CENTER);
-        int codeWidth = LedgerStyle.textWidth(currency.field, "WWW");
-        currency.field.setLayoutParams(new LinearLayout.LayoutParams(Math.max(dp(56), codeWidth), -2));
-        currency.field.setGravity(Gravity.CENTER);
-        currency.row.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        currency.row.setLayoutParams(new LinearLayout.LayoutParams(currencyWidth(currency.field, 100), -2));
         LinearLayout.LayoutParams targetSize = fullMargin();
         targetSize.width = -2;
         targetSize.gravity = Gravity.CENTER_HORIZONTAL;
@@ -455,8 +451,8 @@ final class LedgerForms {
                 report.settlement, report.financialConflict, readExecutor, statistics.settlementShareScope(), initial);
         sheet.setOnConverted(onConverted);
         sheet.setExtraCurrencies(new ArrayList<>(TripReportView.collectCurrencies(report)));
-        currency.historyButton.setContentDescription("选择结算币种");
-        currency.historyButton.setOnClickListener(sheet::chooseTarget);
+        currency.row.setContentDescription("选择结算币种");
+        currency.row.setOnClickListener(sheet::chooseTarget);
         showSheet("汇率设置", null, form, "应用", (dialog, confirm, cancel, error) -> {
             if (!confirm.isEnabled()) return;
             sheet.calculate(error, (base, quotes, expected, display) -> {
@@ -543,8 +539,8 @@ final class LedgerForms {
         handleSize.gravity = Gravity.CENTER_HORIZONTAL;
         header.addView(handle, handleSize);
         TextView heading = style.sectionHeading(title);
-        heading.setTextSize(21);
-        heading.setPadding(0, dp(LedgerStyle.CONTROL_GAP), 0, dp(LedgerStyle.ITEM_GAP));
+        heading.setTextSize(activity.getResources().getConfiguration().screenHeightDp < 700 ? 20 : 22);
+        heading.setPadding(0, dp(14), 0, dp(LedgerStyle.ITEM_GAP));
         header.addView(heading, fullMargin());
         if (subtitle != null) {
             TextView caption = text(header, subtitle, LedgerStyle.CAPTION, style.muted);
@@ -566,7 +562,7 @@ final class LedgerForms {
         Button confirm = style.button(confirmLabel, LedgerStyle.Action.PRIMARY, null);
         confirm.setId(android.R.id.button1);
         LinearLayout.LayoutParams confirmSize = new LinearLayout.LayoutParams(0, -2, 2.2f);
-        confirmSize.setMarginStart(dp(LedgerStyle.CONTROL_GAP));
+        confirmSize.setMarginStart(dp(12));
         controls.addView(confirm, confirmSize);
         confirm.setOnClickListener(view -> action.perform(dialog, confirm, cancel, error));
         ScrollView pad = SheetViewport.padContainer(style, footer);
@@ -662,6 +658,7 @@ final class LedgerForms {
     private LinearLayout form() {
         LinearLayout form = new LinearLayout(activity);
         form.setOrientation(LinearLayout.VERTICAL);
+        form.setClipChildren(false);
         form.setPadding(dp(20), dp(LedgerStyle.ITEM_GAP), dp(20), dp(LedgerStyle.CONTROL_GAP));
         form.setFocusableInTouchMode(true);
         form.setDescendantFocusability(LinearLayout.FOCUS_BEFORE_DESCENDANTS);
@@ -669,7 +666,7 @@ final class LedgerForms {
     }
 
     EditText field(TextView caption, String hint, boolean decimal) {
-        EditText field = decimal ? new FormInput.AmountField(activity) : new EditText(activity);
+        EditText field = decimal ? new FormInput.AmountField(activity) : FormInput.textField(activity);
         field.setId(View.generateViewId());
         caption.setLabelFor(field.getId());
         if (!decimal) field.setSingleLine(true);
@@ -678,8 +675,24 @@ final class LedgerForms {
         return field;
     }
 
+    void sheetAmount(EditText amount) {
+        amount.setBackgroundTintList(null);
+        android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
+        faces.addState(new int[]{android.R.attr.state_focused}, style.rounded(style.soft, style.muted, LedgerStyle.CONTROL_RADIUS));
+        faces.addState(new int[0], style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS));
+        amount.setBackground(style.ripple(faces, LedgerStyle.CONTROL_RADIUS));
+        amount.setOnTouchListener(new ShapeTouch()::reject);
+        amount.setMinimumHeight(dp(50));
+        amount.setPaddingRelative(dp(10), dp(6), dp(10), dp(6));
+        amount.setIncludeFontPadding(false);
+        amount.setTextColor(style.title);
+        amount.setTextSize(style.windowWidth() < dp(370) ? 17 : 19);
+        amount.setTypeface(LedgerStyle.MEDIUM);
+        amount.setFontFeatureSettings("tnum");
+    }
+
     NoteInput expenseNote(LinearLayout form, String value, boolean multipleLines) {
-        EditText field = new EditText(activity);
+        EditText field = FormInput.textField(activity);
         field.setId(View.generateViewId());
         field.setSingleLine(!multipleLines);
         style.input(field);
@@ -700,14 +713,25 @@ final class LedgerForms {
     private Spinner personChoice(LinearLayout form, LedgerStore.Trip trip, String title) {
         LinearLayout line = new LinearLayout(activity);
         line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setBaselineAligned(false);
+        line.setClipChildren(false);
+        line.setMinimumHeight(dp(62));
         TextView caption = text(line, title, LedgerStyle.LABEL, style.muted);
         caption.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         caption.setPadding(0, 0, dp(LedgerStyle.SECTION_GAP), 0);
         Spinner spinner = personSpinner(trip, trip.localPerson);
+        style.raisedControl(spinner, LedgerStyle.PILL_RADIUS);
         spinner.setId(View.generateViewId());
         caption.setLabelFor(spinner.getId());
-        line.addView(spinner, new LinearLayout.LayoutParams(0, -2, 1));
+        int maxWidth = Math.min(style.windowWidth(), dp(LedgerStyle.FORM_MAX_WIDTH))
+                - form.getPaddingStart() - form.getPaddingEnd() - LedgerStyle.textWidth(caption);
+        int preferred = dp(115);
+        for (String name : memberChoices(trip))
+            preferred = Math.max(preferred, LedgerStyle.textWidth(caption, name) + dp(48));
+        line.addView(new View(activity), new LinearLayout.LayoutParams(0, 0, 1));
+        line.addView(spinner, new LinearLayout.LayoutParams(Math.min(preferred, Math.max(dp(84), maxWidth)), -2));
         form.addView(line, fullMargin());
+        style.divider(form);
         return spinner;
     }
 
@@ -768,6 +792,8 @@ final class LedgerForms {
 
     private LinearLayout amountColumns(LinearLayout form, LinearLayout amountBox) {
         LinearLayout line = new LinearLayout(activity);
+        line.setClipChildren(false);
+        line.setPadding(0, dp(8), 0, 0);
         line.setBaselineAligned(false);
         line.setGravity(Gravity.BOTTOM);
         form.addView(line, fullMargin());
@@ -778,6 +804,7 @@ final class LedgerForms {
         amountBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout codeBox = new LinearLayout(activity);
         codeBox.setOrientation(LinearLayout.VERTICAL);
+        codeBox.setClipChildren(false);
         row.addView(amountBox, new LinearLayout.LayoutParams(0, -2, 3));
         LinearLayout.LayoutParams codeParams = new LinearLayout.LayoutParams(0, -2, 2);
         codeParams.setMarginStart(dp(LedgerStyle.CONTROL_GAP));
@@ -786,20 +813,25 @@ final class LedgerForms {
     }
 
     private EditText compactAmount(LinearLayout box, String label, String hint) {
-        return compactAmount(box, label, hint, LedgerStyle.LABEL);
+        EditText amount = compactAmount(box, label, hint, LedgerStyle.LABEL);
+        sheetAmount(amount);
+        return amount;
     }
 
     static final class CurrencyInput {
         final EditText field;
-        final TextView caption, historyButton;
+        final TextView caption;
         final LinearLayout row;
 
-        CurrencyInput(EditText field, TextView caption, TextView historyButton, LinearLayout row) {
+        CurrencyInput(EditText field, TextView caption, LinearLayout row) {
             this.field = field;
             this.caption = caption;
-            this.historyButton = historyButton;
             this.row = row;
         }
+    }
+
+    private int currencyWidth(EditText field, int minimumDp) {
+        return Math.max(dp(minimumDp), LedgerStyle.textWidth(field, "WWW") + dp(2));
     }
 
     CurrencyInput quickCurrencyField(LinearLayout box, String tripId, String initial) {
@@ -811,17 +843,11 @@ final class LedgerForms {
         temp.setOrientation(LinearLayout.VERTICAL);
         CurrencyInput ci = currencyInput(temp, tripId, "货币", initial, true, true);
         ci.caption.setVisibility(View.GONE);
-        ci.field.setTextSize(14);
-        ci.field.setMinimumHeight(dp(44));
+        ci.field.setTextSize(15);
+        ci.field.setMinimumHeight(dp(48));
         ci.field.setContentDescription("货币");
-        ci.field.setPaddingRelative(dp(6), dp(4), 0, dp(4));
-        ci.historyButton.setTextSize(14);
-        LinearLayout.LayoutParams histSize = (LinearLayout.LayoutParams) ci.historyButton.getLayoutParams();
-        histSize.width = dp(44);
-        histSize.height = dp(44);
-        ci.historyButton.setLayoutParams(histSize);
         temp.removeView(ci.row);
-        int width = LedgerStyle.textWidth(ci.field, "WWW") + histSize.width + dp(LedgerStyle.ITEM_GAP);
+        int width = currencyWidth(ci.field, 89);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(width, -2);
         rowParams.setMarginStart(dp(LedgerStyle.CONTROL_GAP));
         parent.addView(ci.row, rowParams);
@@ -833,9 +859,9 @@ final class LedgerForms {
         CurrencyInput code = currencyInput(box, tripId, label, initial, quick, rememberTyping);
         code.caption.setVisibility(View.GONE);
         code.field.setContentDescription(label);
-        int width = LedgerStyle.textWidth(code.field, "WWW") + dp(48);
+        int width = currencyWidth(code.field, 96);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(width, -2);
-        size.setMarginStart(dp(10));
+        size.setMarginStart(dp(14));
         box.setLayoutParams(size);
         return code.field;
     }
@@ -853,29 +879,23 @@ final class LedgerForms {
             }
         };
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.setBaselineAligned(false);
+        row.setContentDescription("选择曾用" + label);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         currency.setId(View.generateViewId());
         caption.setLabelFor(currency.getId());
         style.input(currency);
         currency.setTextSize(16);
-        row.setBackground(style.rounded(style.nested, style.stroke, LedgerStyle.PILL_RADIUS));
+        style.raisedControl(row, LedgerStyle.PILL_RADIUS);
         currency.setTextColor(style.title);
         currency.setTypeface(LedgerStyle.MEDIUM);
-        currency.setPaddingRelative(dp(12), dp(4), 0, dp(4));
-        currency.setGravity(Gravity.CENTER);
+        currency.setPaddingRelative(dp(10), dp(4), dp(10), dp(4));
         currency.setBackground(null);
         currency.setMinWidth(dp(44));
         currency.setSelectAllOnFocus(true);
         currency.setText(initial);
         row.addView(currency, new LinearLayout.LayoutParams(0, -2, 1));
 
-        TextView historyButton = style.icon(R.drawable.ic_ledger_down, "选择曾用" + label, null);
-        int control = dp(44);
-        LinearLayout.LayoutParams historySize = new LinearLayout.LayoutParams(control, control);
-        row.addView(historyButton, historySize);
-        row.setOnClickListener(v -> {
-            if (currency.isEnabled() && historyButton.isEnabled()) historyButton.performClick();
-        });
         LedgerStyle.pressFeedback(row);
         box.addView(row, fullMargin());
 
@@ -891,7 +911,7 @@ final class LedgerForms {
                 previous = selected;
             }
         });
-        historyButton.setOnClickListener(v -> {
+        row.setOnClickListener(v -> {
             if (!currency.isEnabled()) return;
             String current = currency.getText().toString();
             int request = ++currencyMenuRequest;
@@ -901,14 +921,14 @@ final class LedgerForms {
                     List<String> options = currencyHistory.options(tripId, current);
                     activity.runOnUiThread(() -> {
                         if (request == currencyMenuRequest && form == activeForm && !activity.isFinishing() &&
-                                !activity.isDestroyed() && historyButton.isAttachedToWindow() && historyButton.isShown() &&
+                                !activity.isDestroyed() && row.isAttachedToWindow() && row.isShown() &&
                                 current.contentEquals(currency.getText()))
-                            showCurrencyHistory(tripId, currency, historyButton, options);
+                            showCurrencyHistory(tripId, currency, row, options);
                     });
                 } catch (RuntimeException error) { SyncLog.write(activity, SyncLog.Event.UI_REFRESH, error); }
             });
         });
-        return new CurrencyInput(currency, caption, historyButton, row);
+        return new CurrencyInput(currency, caption, row);
     }
 
     static void enterCurrencyCode(EditText currency) {
@@ -917,7 +937,7 @@ final class LedgerForms {
         });
     }
 
-    private void showCurrencyHistory(String tripId, EditText currency, TextView anchor, List<String> history) {
+    private void showCurrencyHistory(String tripId, EditText currency, View anchor, List<String> history) {
         if (history.isEmpty()) {
             enterCurrencyCode(currency);
             return;

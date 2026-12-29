@@ -2,6 +2,7 @@ package com.rideledger;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -43,42 +44,73 @@ final class CashCurrencyStrip extends SelectionTrack.Viewport {
         setPadding(inset, 0, inset, 0);
         track.setPadding(0, inset, 0, inset);
         addView(track, new LayoutParams(-2, -2));
-        int minimum = style.dp(48);
+        int minimum = style.dp(codes.size() > MAX_VISIBLE ? 56 : 48);
         for (int i = 0; i < codes.size(); i++) {
             int index = i;
             String code = codes.get(i);
-            TextView tab = style.text(code, LedgerStyle.CAPTION, i == 0 ? style.primary : style.muted);
-            tab.setTypeface(LedgerStyle.MEDIUM);
+            TextView tab = style.text(code, 12, i == 0 ? style.primary : style.muted);
+            tab.setTypeface(Typeface.DEFAULT_BOLD);
             tab.setIncludeFontPadding(false);
             tab.setGravity(Gravity.CENTER);
             tab.setSingleLine();
-            tab.setMinHeight(style.dp(48));
+            // The track's 3 dp rim on both sides belongs to the same 44 dp touch target.
+            tab.setMinHeight(style.dp(38));
             tab.setPadding(style.dp(4), 0, style.dp(4), 0);
             tab.setFocusable(true);
             tab.setSelected(i == 0);
             tab.setOnClickListener(v -> {
-                highlight(index);
-                track.select(index);
-                if (selected == index) return;
+                if (!setSelectedTab(index)) return;
                 LedgerStyle.hapticTick(v);
-                track.getChildAt(selected).setSelected(false);
-                selected = index;
-                v.setSelected(true);
                 onChange.accept(code);
             });
             minimum = Math.max(minimum, LedgerStyle.textWidth(tab));
+            if (i != 0) tab.setTypeface(LedgerStyle.MEDIUM);
             track.addView(tab, new LinearLayout.LayoutParams(-2, -2));
         }
         minWidth = minimum;
         track.select(0);
     }
 
-    void selectCode(String code) {
+    /** Keep one continuous scroll track; a long list also gets a direct jump menu. */
+    View withOverflow(List<String> codes) {
+        if (codes.size() <= MAX_VISIBLE) return this;
+        LinearLayout row = new LinearLayout(getContext());
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(this, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView jump = style.icon(R.drawable.ic_ledger_down, "选择币种，共 " + codes.size() + " 种", null);
+        jump.setBackground(style.ripple(style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS), LedgerStyle.PILL_RADIUS));
+        jump.setOnClickListener(v -> {
+            LedgerStyle.hapticTick(v);
+            style.showChoices(v, codes, selected, pos -> selectCode(codes.get(pos)));
+        });
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(style.dp(44), style.dp(44));
+        size.setMarginStart(style.dp(6));
+        row.addView(jump, size);
+        return row;
+    }
+
+    private boolean setSelectedTab(int index) {
+        highlight(index);
+        track.select(index);
+        if (selected == index) return false;
+        track.getChildAt(selected).setSelected(false);
+        selected = index;
+        track.getChildAt(index).setSelected(true);
+        return true;
+    }
+
+    // Swipe and selector keep a single current page without triggering a second selection callback.
+    void reflectCode(String code) { selectCode(code, false); }
+
+    void selectCode(String code) { selectCode(code, true); }
+
+    private void selectCode(String code, boolean notify) {
         for (int i = 0; i < track.getChildCount(); i++) {
             TextView tab = (TextView) track.getChildAt(i);
             if (code.equals(tab.getText().toString())) {
                 int index = i;
-                tab.performClick();
+                if (notify) tab.performClick();
+                else if (!setSelectedTab(index)) return;
                 post(() -> {
                     int target = Math.max(0, Math.round((index - slots / 2f + 0.5f) * slotWidth));
                     if (ValueAnimator.areAnimatorsEnabled()) smoothScrollTo(target, 0);
@@ -122,8 +154,12 @@ final class CashCurrencyStrip extends SelectionTrack.Viewport {
 
     private void highlight(int index) {
         if (highlighted == index) return;
-        ((TextView) track.getChildAt(highlighted)).setTextColor(style.muted);
-        ((TextView) track.getChildAt(index)).setTextColor(style.primary);
+        TextView before = (TextView) track.getChildAt(highlighted);
+        TextView after = (TextView) track.getChildAt(index);
+        before.setTextColor(style.muted);
+        before.setTypeface(LedgerStyle.MEDIUM);
+        after.setTextColor(style.primary);
+        after.setTypeface(Typeface.DEFAULT_BOLD);
         highlighted = index;
     }
 

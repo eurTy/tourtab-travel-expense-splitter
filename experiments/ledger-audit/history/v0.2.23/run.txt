@@ -1,0 +1,3 @@
+ordinary checks passed=60, failed=0 []
+rounding grid cases=6000 mismatches=0
+random checks {"seed":20261210,"discrepancyCounts":{},"metrics":{"reports":33,"deletes":539,"longestBaseExpenses":10013,"mixedOriginalExpenses":10077,"edits":722,"fxConversions":198,"baseExpenses":12109,"csvExpenses":11570,"csvFiles":33,"randomTrips":33,"cash_repay_exchange":351,"assertionsPassed":149074},"firstDiscrepancy":{}}

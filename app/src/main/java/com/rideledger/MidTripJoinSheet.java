@@ -3,7 +3,9 @@ package com.rideledger;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -11,8 +13,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -71,8 +73,116 @@ final class MidTripJoinSheet {
         return row == null ? "现在" : ExpenseTime.format(ExpenseTime.at(row), ExpenseTime.zone(row.data));
     }
 
-    private static String edgeLabel(LedgerStore.Event row) {
-        return row == null ? "现在" : timeLabel(row).substring(5);
+    private static String dayLabel(LedgerStore.Event row) {
+        return row == null ? "现在" : timeLabel(row).substring(5, 10).replace('-', '/');
+    }
+
+    /** Labels share the thumb's actual range, including the extra stop between future and past. */
+    private static FrameLayout scale(Activity host, LedgerStyle style, SeekBar bar, Timeline timeline) {
+        FrameLayout labels = new FrameLayout(host);
+        int count = timeline.rows.size();
+        if (count == 0) return labels;
+        for (int i = 0; i <= count; i++) {
+            // Keep interior dates even on a long trip. Bound the number of labels,
+            // but map each to a real record position, including prepayments.
+            if (i != 0 && i != count && i != timeline.nowPosition
+                    && i % Math.max(1, (count + 15) / 16) != 0) continue;
+            TextView label = style.text(dayLabel(timeline.stop(i)), LedgerStyle.CAPTION, style.muted);
+            label.setIncludeFontPadding(false);
+            label.setTag(i);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            labels.addView(label, new FrameLayout.LayoutParams(-2, -2));
+        }
+        labels.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            float range = bar.getWidth() - bar.getPaddingLeft() - bar.getPaddingRight();
+            List<RectF> used = new ArrayList<>();
+            Set<CharSequence> days = new HashSet<>();
+            // Prioritise "now" and the two limits. Omit collisions without dropping any actual stop.
+            for (int pass = 0; pass < 3; pass++) {
+                for (int i = 0; i < labels.getChildCount(); i++) {
+                    TextView label = (TextView) labels.getChildAt(i);
+                    int p = (int) label.getTag();
+                    if (pass != (p == timeline.nowPosition ? 0 : p == 0 || p == count ? 1 : 2)) continue;
+                    float fraction = p / (float) count;
+                    if (bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) fraction = 1 - fraction;
+                    float center = bar.getPaddingLeft() + range * fraction;
+                    float start = Math.max(0, Math.min(v.getWidth() - label.getWidth(), center - label.getWidth() / 2f));
+                    label.setX(start);
+                    RectF bounds = new RectF(start - style.dp(3), 0,
+                            start + label.getWidth() + style.dp(3), 1);
+                    boolean show = true;
+                    for (RectF placed : used)
+                        if (RectF.intersects(bounds, placed)) show = false;
+                    show = show && days.add(label.getText());
+                    label.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+                    if (show) used.add(bounds);
+                }
+            }
+        });
+        return labels;
+    }
+
+    private static TextView amount(LedgerStyle style, String text, int size) {
+        TextView value = style.text(style.styledMoney(text.replace(' ', '\u00a0'), 1f, .72f), size, style.title);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
+        value.setIncludeFontPadding(false);
+        return value;
+    }
+
+    private static void estimate(LedgerStyle style, LinearLayout box,
+                                 int included, int total, Map<String, BigInteger> amounts) {
+        box.removeAllViews();
+        if (total == 0) {
+            box.addView(style.text("暂无共同支出", LedgerStyle.LABEL, style.muted));
+            return;
+        }
+        TextView count = style.text("已选 " + included + " / " + total + " 笔", LedgerStyle.LABEL, style.muted);
+        TextView title = style.text("预计分摊", LedgerStyle.LABEL, style.muted);
+        title.setTypeface(LedgerStyle.MEDIUM);
+        box.addView(style.fittingRow(count, title));
+        List<String> values = new ArrayList<>();
+        amounts.forEach((code, n) -> values.add("CNY".equals(code) ? 0 : values.size(), Money.format(n, code)));
+        if (values.isEmpty()) values.add("0");
+        for (int i = 0; i < values.size(); i += 2) {
+            TextView first = amount(style, values.get(i), 18);
+            View line = first;
+            if (i + 1 < values.size()) {
+                TextView second = amount(style, values.get(i + 1), 18);
+                second.setGravity(Gravity.END);
+                line = style.fittingRow(first, second);
+            }
+            line.setPadding(0, style.dp(7), 0, 0);
+            box.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    private static LinearLayout historyRow(Activity host, LedgerStyle style, LedgerStore.Event expense,
+                                           String dateLabel, String totals) {
+        LinearLayout row = CompanionManager.checkRow(host, style);
+        row.setMinimumHeight(style.dp(49));
+        row.setPadding(0, style.dp(6), 0, style.dp(6));
+        String note = expense.data.optString("note", "");
+        String category = ExpenseCategory.fromNote(note).label;
+        String detail = ExpenseCategory.details(note);
+        LinearLayout description = new LinearLayout(host);
+        description.setOrientation(LinearLayout.VERTICAL);
+        description.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        LinearLayout prefix = new LinearLayout(host);
+        prefix.setGravity(Gravity.CENTER_VERTICAL);
+        prefix.addView(style.text(category, LedgerStyle.BODY, style.ink));
+        TextView date = style.text(dateLabel, LedgerStyle.CAPTION, style.muted);
+        date.setPaddingRelative(style.dp(8), 0, 0, 0);
+        prefix.addView(date);
+        TextView money = amount(style, totals, 16);
+        money.setGravity(Gravity.END);
+        description.addView(style.fittingRow(prefix, money));
+        if (!detail.isEmpty()) description.addView(style.text(detail, LedgerStyle.CAPTION, style.muted));
+        LinearLayout.LayoutParams info = new LinearLayout.LayoutParams(0, -2, 1);
+        info.setMarginStart(style.dp(9));
+        row.addView(description, info);
+        row.setContentDescription(category + "，" + timeLabel(expense) + "，" + totals
+                + (detail.isEmpty() ? "" : "，" + detail));
+        return row;
     }
 
     static void show(Activity activity, LedgerStore store, LedgerStore.Trip trip, String targetMember,
@@ -92,6 +202,8 @@ final class MidTripJoinSheet {
         long openedAt = System.currentTimeMillis();
         Timeline timeline = new Timeline(sharedExpenses, openedAt);
         List<LedgerStore.Event> displayExpenses = timeline.rows;
+        boolean spansYears = !displayExpenses.isEmpty() && !timeLabel(displayExpenses.get(0)).substring(0, 4)
+                .equals(timeLabel(displayExpenses.get(displayExpenses.size() - 1)).substring(0, 4));
 
         Dialog dialog = new Dialog(activity, R.style.LedgerSheetHost);
         LinearLayout panel = new LinearLayout(activity);
@@ -102,22 +214,24 @@ final class MidTripJoinSheet {
         sheet.setOrientation(LinearLayout.VERTICAL);
         settings.addView(sheet, new ScrollView.LayoutParams(-1, -2));
         panel.addView(settings, new LinearLayout.LayoutParams(-1, -2, 1));
-        int pad = style.dp(LedgerStyle.PAGE_INSET);
-        panel.setPadding(pad, style.dp(12), pad, style.dp(18));
+        int screenHeight = activity.getResources().getConfiguration().screenHeightDp;
+        boolean compact = screenHeight < 720;
+        int pad = style.dp(compact ? 16 : 19);
+        panel.setPadding(pad, style.dp(compact ? 9 : 12), pad, style.dp(compact ? 12 : 18));
 
         View handle = new View(activity);
         handle.setBackground(style.rounded(style.divider, Color.TRANSPARENT, 3));
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(style.dp(36), style.dp(4));
         handleLp.gravity = Gravity.CENTER_HORIZONTAL;
-        handleLp.bottomMargin = style.dp(12);
+        handleLp.bottomMargin = style.dp(compact ? 9 : 15);
         sheet.addView(handle, handleLp);
 
         String targetName = trip.nameOf(targetMember);
-        TextView title = style.heading(targetName + " · 分摊起点", 19);
+        TextView title = style.heading(targetName + " · 分摊起点", compact ? 20 : 22);
         title.setIncludeFontPadding(false);
         sheet.addView(title);
 
-        title.setPadding(0, 0, 0, style.dp(14));
+        title.setPadding(0, 0, 0, style.dp(compact ? 10 : 14));
 
         final int totalCount = sharedExpenses.size();
         // Unconfigured members already share the full history. Preview that exact state.
@@ -160,7 +274,7 @@ final class MidTripJoinSheet {
                     label.add(Money.format(entry.getValue(), code));
                 }
                 contributions.add(portion);
-                amounts.add(android.text.TextUtils.join(" + ", label));
+                amounts.add(android.text.TextUtils.join("\n", label));
             }
         } catch (Exception failure) {
             if (onError != null) onError.accept(failure);
@@ -172,28 +286,31 @@ final class MidTripJoinSheet {
         LinearLayout timelineBox = new LinearLayout(activity);
         timelineBox.setOrientation(LinearLayout.VERTICAL);
         TextView timeMarker = style.text("", LedgerStyle.LABEL, style.title);
-        timeMarker.setTypeface(LedgerStyle.MEDIUM);
+        timeMarker.setTypeface(Typeface.DEFAULT_BOLD);
+        timeMarker.setGravity(Gravity.END);
         SeekBar seekBar = new SeekBar(activity);
-        FrameLayout tickRow = new FrameLayout(activity);
-        TextView startLabel = style.text("", 12, style.muted);
-        TextView endLabel = style.text("", 12, style.muted);
-        tickRow.addView(startLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.START));
-        tickRow.addView(endLabel, new FrameLayout.LayoutParams(-2, -2, Gravity.END));
+        seekBar.setMax(Math.max(1, totalCount));
+        MemberSheet.styleSlider(seekBar, style, true);
+        seekBar.setProgress(timeline.positionFor(currentPolicy, openedAt));
+        FrameLayout tickRow = scale(activity, style, seekBar, timeline);
 
-        TextView preview = style.text("", LedgerStyle.LABEL, style.ink);
-        preview.setTypeface(LedgerStyle.MEDIUM);
-        preview.setPadding(style.dp(12), style.dp(10), style.dp(12), style.dp(10));
+        LinearLayout preview = new LinearLayout(activity);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setPadding(style.dp(16), style.dp(13), style.dp(16), style.dp(13));
         preview.setBackground(style.rounded(style.soft, Color.TRANSPARENT, LedgerStyle.CONTROL_RADIUS));
 
         LinearLayout expandRow = new LinearLayout(activity);
-        expandRow.setOrientation(LinearLayout.HORIZONTAL);
         expandRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView dragHint = style.text("滑动连选", 11, style.muted);
-        dragHint.setVisibility(View.INVISIBLE);
-        expandRow.addView(dragHint, new LinearLayout.LayoutParams(0, -2, 1));
-        Button expandBtn = style.button("逐笔选择 ▾", LedgerStyle.Action.QUIET, null);
-        expandBtn.setTextSize(LedgerStyle.CAPTION);
-        expandRow.addView(expandBtn, new LinearLayout.LayoutParams(-2, -2));
+        expandRow.setMinimumHeight(style.dp(48));
+        expandRow.setFocusable(true);
+        expandRow.setBackground(style.ripple(null, LedgerStyle.CONTROL_RADIUS));
+        TextView caption = style.text("逐笔选择", LedgerStyle.BODY, style.title);
+        caption.setTypeface(Typeface.DEFAULT_BOLD);
+        expandRow.addView(caption, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView caret = new ImageView(activity);
+        caret.setImageResource(R.drawable.ic_ledger_down);
+        caret.setColorFilter(style.title);
+        expandRow.addView(caret, style.dp(18), style.dp(18));
 
         ScrollView listScroll = new ScrollView(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -204,13 +321,9 @@ final class MidTripJoinSheet {
         listScroll.setVerticalScrollBarEnabled(false);
         listScroll.setVerticalFadingEdgeEnabled(true);
         listScroll.setFadingEdgeLength(style.dp(22));
-        listScroll.setVisibility(View.GONE);
-
-        seekBar.setMax(Math.max(1, totalCount));
-        seekBar.setProgress(timeline.positionFor(currentPolicy, openedAt));
-        final boolean[] listExpanded = {false};
+        final boolean[] listExpanded = {totalCount > 0 && totalCount <= 3 && screenHeight >= 600};
         final boolean[] builtRows = {false};
-        final List<CheckBox> rowBoxes = new ArrayList<>();
+        final List<LinearLayout> rowBoxes = new ArrayList<>();
         final Runnable[] updatePreviewAndRows = new Runnable[1];
 
         java.util.function.IntConsumer boundary = p -> {
@@ -232,10 +345,10 @@ final class MidTripJoinSheet {
 
         for (int i = 0; i < MODES.length; i++) {
             int index = i;
-            TextView tab = style.text(MODE_LABELS[i], LedgerStyle.CAPTION, style.muted);
+            TextView tab = style.text(MODE_LABELS[i], LedgerStyle.LABEL, style.muted);
             tab.setGravity(Gravity.CENTER);
             tab.setSingleLine(true);
-            tab.setMinHeight(style.dp(40));
+            tab.setMinHeight(style.dp(44));
             tab.setPadding(style.dp(8), style.dp(6), style.dp(8), style.dp(6));
             tab.setOnClickListener(v -> {
                 LedgerStyle.hapticTick(v);
@@ -266,37 +379,18 @@ final class MidTripJoinSheet {
         }, syncTabs);
 
         LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(-1, -2);
-        trackLp.bottomMargin = style.dp(12);
+        trackLp.bottomMargin = style.dp(compact ? 10 : 16);
         sheet.addView(track, trackLp);
 
-        timelineBox.addView(timeMarker, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(-1, -2);
-        seekLp.topMargin = style.dp(6);
+        TextView startAt = style.text("起算时间", LedgerStyle.LABEL, style.muted);
+        timelineBox.addView(style.fittingRow(startAt, timeMarker));
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(-1, style.dp(48));
+        seekLp.topMargin = style.dp(4);
         timelineBox.addView(seekBar, seekLp);
         timelineBox.addView(tickRow, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(-1, -2);
-        tlLp.bottomMargin = style.dp(12);
+        tlLp.bottomMargin = style.dp(compact ? 10 : 15);
         sheet.addView(timelineBox, tlLp);
-
-        startLabel.setText(edgeLabel(timeline.stop(0)));
-        endLabel.setText(edgeLabel(timeline.stop(totalCount)));
-        if (timeline.nowPosition > 0 && timeline.nowPosition < totalCount) {
-            TextView now = style.text("现在", 12, style.muted);
-            tickRow.addView(now, new FrameLayout.LayoutParams(-2, -2));
-            tickRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                float fraction = timeline.nowPosition / (float) totalCount;
-                if (seekBar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) fraction = 1f - fraction;
-                float center = seekBar.getPaddingLeft() + fraction *
-                        (v.getWidth() - seekBar.getPaddingLeft() - seekBar.getPaddingRight());
-                float x = Math.max(0, Math.min(v.getWidth() - now.getWidth(), center - now.getWidth() / 2f));
-                now.setX(x);
-                for (TextView edge : new TextView[]{startLabel, endLabel}) {
-                    boolean overlap = edge.getLeft() < x + now.getWidth() + style.dp(4)
-                            && edge.getRight() > x - style.dp(4);
-                    edge.setVisibility(overlap ? View.INVISIBLE : View.VISIBLE);
-                }
-            });
-        }
 
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -312,7 +406,7 @@ final class MidTripJoinSheet {
         sheet.addView(preview, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(-1, -2);
-        expLp.topMargin = style.dp(2);
+        expLp.topMargin = style.dp(8);
         if (totalCount == 0) expandRow.setVisibility(View.GONE);
         sheet.addView(expandRow, expLp);
 
@@ -321,6 +415,10 @@ final class MidTripJoinSheet {
                 activity, listScroll, style, displayExpenses, rowBoxes, excludedIds,
                 within,
                 () -> updatePreviewAndRows[0].run());
+        GradientDrawable rule = style.rounded(style.divider, 0, 0);
+        rule.setSize(0, style.hairline());
+        checkContainer.setDividerDrawable(rule);
+        checkContainer.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
         listScroll.addView(checkContainer, new ScrollView.LayoutParams(-1, -2));
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, -2);
         scrollLp.bottomMargin = style.dp(8);
@@ -329,22 +427,22 @@ final class MidTripJoinSheet {
         Runnable ensureRowsBuilt = () -> {
             if (builtRows[0]) return;
             builtRows[0] = true;
-            checkContainer.removeAllViews();
-            rowBoxes.clear();
+            // Multiple charges on the same date need their local time to remain distinguishable.
+            Set<String> days = new HashSet<>(), repeated = new HashSet<>();
+            for (LedgerStore.Event expense : displayExpenses) {
+                String day = dayLabel(expense);
+                if (!days.add(day)) repeated.add(day);
+            }
             for (int i = 0; i < displayExpenses.size(); i++) {
                 LedgerStore.Event expense = displayExpenses.get(i);
-                CheckBox box = new CheckBox(activity);
-                String note = ExpenseCategory.visibleNote(expense.data.optString("note", ""));
-                String label = timeLabel(expense)
-                        + "  " + amounts.get(i)
-                        + (note.isEmpty() ? "" : " · " + note);
-                box.setText(label);
-                box.setTextSize(LedgerStyle.CAPTION);
-                box.setMinHeight(style.dp(40));
+                String day = dayLabel(expense);
+                String label = spansYears ? timeLabel(expense).replace('-', '/')
+                        : repeated.contains(day) ? day + " " + timeLabel(expense).substring(11) : day;
+                LinearLayout box = historyRow(activity, style, expense, label, amounts.get(i));
                 box.setOnClickListener(v -> {
                     if (!box.isEnabled()) return;
-                    if (box.isChecked()) excludedIds.remove(expense.id);
-                    else excludedIds.add(expense.id);
+                    if (box.isSelected()) excludedIds.add(expense.id);
+                    else excludedIds.remove(expense.id);
                     updatePreviewAndRows[0].run();
                 });
                 rowBoxes.add(box);
@@ -360,8 +458,16 @@ final class MidTripJoinSheet {
                 LedgerStore.Event row = timeline.stop(seekBar.getProgress());
                 String zone = row == null ? "" : ExpenseTime.zone(row.data);
                 String selected = useSaveTime[0] ? "现在" : ExpenseTime.format(effectiveAt[0], zone);
-                timeMarker.setText("起算时间 " + selected);
-                seekBar.setContentDescription(timeMarker.getText());
+                String date = useSaveTime[0] ? selected : selected.substring(spansYears ? 0 : 5).replace('-', '/');
+                timeMarker.setText(date);
+                timeMarker.setContentDescription(selected);
+                seekBar.setContentDescription("起算时间 " + selected);
+                for (int i = 0; i < tickRow.getChildCount(); i++) {
+                    TextView label = (TextView) tickRow.getChildAt(i);
+                    boolean active = (int) label.getTag() == seekBar.getProgress();
+                    label.setTextColor(active ? style.title : style.muted);
+                    label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                }
             }
             int includedCount = 0;
             Map<String, BigInteger> estimateByCur = new TreeMap<>();
@@ -372,38 +478,31 @@ final class MidTripJoinSheet {
                 contributions.get(i).forEach((code, amount) ->
                         estimateByCur.merge(code, BigInteger.valueOf(amount), BigInteger::add));
             }
-            StringBuilder est = new StringBuilder("预计分摊 ");
-            if (estimateByCur.isEmpty()) {
-                est.append("0");
-            } else {
-                int i = 0;
-                for (Map.Entry<String, BigInteger> entry : estimateByCur.entrySet()) {
-                    if (i++ > 0) est.append(" · ");
-                    est.append(Money.format(entry.getValue(), entry.getKey()));
-                }
-            }
-            preview.setText(totalCount == 0 ? "暂无共同支出"
-                    : "已选 " + includedCount + " / " + totalCount + " 笔 · " + est);
+            estimate(style, preview, includedCount, totalCount, estimateByCur);
 
             if (listExpanded[0]) {
                 ensureRowsBuilt.run();
                 for (int i = 0; i < displayExpenses.size() && i < rowBoxes.size(); i++) {
                     LedgerStore.Event expense = displayExpenses.get(i);
-                    CheckBox box = rowBoxes.get(i);
+                    LinearLayout box = rowBoxes.get(i);
                     boolean inRange = within.test(expense);
                     box.setEnabled(inRange);
-                    box.setTextColor(inRange ? style.ink : style.muted);
-                    box.setChecked(inRange && !excludedIds.contains(expense.id));
+                    box.setAlpha(inRange ? 1f : .62f);
+                    box.setSelected(inRange && !excludedIds.contains(expense.id));
                 }
             }
         };
 
-        expandBtn.setOnClickListener(v -> {
+        Runnable syncExpansion = () -> {
+            listScroll.setVisibility(listExpanded[0] ? View.VISIBLE : View.GONE);
+            caret.setRotation(listExpanded[0] ? 180f : 0f);
+            expandRow.setContentDescription(listExpanded[0] ? "收起逐笔选择，可滑动连选" : "展开逐笔选择");
+        };
+        syncExpansion.run();
+        expandRow.setOnClickListener(v -> {
             LedgerStyle.hapticTick(v);
             listExpanded[0] = !listExpanded[0];
-            listScroll.setVisibility(listExpanded[0] ? View.VISIBLE : View.GONE);
-            dragHint.setVisibility(listExpanded[0] ? View.VISIBLE : View.INVISIBLE);
-            expandBtn.setText(listExpanded[0] ? "收起明细 ▴" : "逐笔选择 ▾");
+            syncExpansion.run();
             updatePreviewAndRows[0].run();
         });
 
@@ -411,7 +510,7 @@ final class MidTripJoinSheet {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
         actLp.topMargin = style.dp(10);
-        Button cancel = style.button("取消", LedgerStyle.Action.QUIET, dialog::dismiss);
+        Button cancel = style.button("取消", LedgerStyle.Action.OUTLINE, dialog::dismiss);
         Button save = style.button("保存", LedgerStyle.Action.PRIMARY, () -> {
             try {
                 String mode = MODES[modeIndex[0]];
@@ -433,9 +532,14 @@ final class MidTripJoinSheet {
                 if (onError != null) onError.accept(failure);
             }
         });
+        for (Button action : new Button[]{cancel, save}) {
+            action.setTextSize(compact ? 15 : 16);
+            action.setMinHeight(style.dp(compact ? 48 : 51));
+            action.setPadding(style.dp(5), style.dp(8), style.dp(5), style.dp(8));
+        }
         actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, -2, 1.6f);
-        saveLp.setMarginStart(style.dp(10));
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, -2, 2.2f);
+        saveLp.setMarginStart(style.dp(11));
         actions.addView(save, saveLp);
         panel.addView(actions, actLp);
 
@@ -449,7 +553,7 @@ final class MidTripJoinSheet {
         private final ScrollView scroller;
         private final LedgerStyle style;
         private final List<LedgerStore.Event> expenses;
-        private final List<CheckBox> boxes;
+        private final List<LinearLayout> boxes;
         private final Set<String> excluded;
         private final java.util.function.Predicate<LedgerStore.Event> within;
         private final Runnable onChanged;
@@ -475,7 +579,7 @@ final class MidTripJoinSheet {
         };
 
         DragSelectContainer(Activity activity, ScrollView scroller, LedgerStyle style,
-                            List<LedgerStore.Event> expenses, List<CheckBox> boxes,
+                            List<LedgerStore.Event> expenses, List<LinearLayout> boxes,
                             Set<String> excluded, java.util.function.Predicate<LedgerStore.Event> within,
                             Runnable onChanged) {
             super(activity);
@@ -511,20 +615,17 @@ final class MidTripJoinSheet {
             if (!isInRange(startIndex)) return;
             dragActive = true;
             anchorIndex = startIndex;
-            lastRowIndex = startIndex;
+            lastRowIndex = -1;
             snapshotExcluded = new HashSet<>(excluded);
             targetChecked = excluded.contains(expenses.get(startIndex).id);
             scroller.requestDisallowInterceptTouchEvent(true);
-            LedgerStyle.hapticTick(this);
             applySweepTo(startIndex);
         }
 
         private void applySweepTo(int currentIndex) {
-            if (currentIndex < 0 || anchorIndex < 0) return;
-            if (currentIndex != lastRowIndex) {
-                lastRowIndex = currentIndex;
-                LedgerStyle.hapticTick(this);
-            }
+            if (currentIndex < 0 || anchorIndex < 0 || currentIndex == lastRowIndex) return;
+            lastRowIndex = currentIndex;
+            LedgerStyle.hapticTick(this);
             int lo = Math.min(anchorIndex, currentIndex);
             int hi = Math.max(anchorIndex, currentIndex);
             excluded.clear();
@@ -534,11 +635,6 @@ final class MidTripJoinSheet {
                 String id = expenses.get(i).id;
                 if (targetChecked) excluded.remove(id);
                 else excluded.add(id);
-            }
-            for (int i = 0; i < boxes.size() && i < expenses.size(); i++) {
-                CheckBox box = boxes.get(i);
-                boolean inRange = isInRange(i);
-                box.setChecked(inRange && !excluded.contains(expenses.get(i).id));
             }
             onChanged.run();
         }

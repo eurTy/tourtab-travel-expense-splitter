@@ -8,6 +8,7 @@ import android.os.LocaleList;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Spanned;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -26,6 +27,20 @@ import java.util.function.Consumer;
 
 final class FormInput {
     private FormInput() { }
+
+    static EditText textField(Context context) {
+        EditText field = new EditText(context);
+        alignInput(field, Gravity.START);
+        return field;
+    }
+
+    // Direction and alignment are independent. Never move the caret to align the text.
+    private static void alignInput(EditText field, int horizontalGravity) {
+        field.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        field.setTextDirection(View.TEXT_DIRECTION_LTR);
+        field.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY);
+        field.setGravity(horizontalGravity | Gravity.CENTER_VERTICAL);
+    }
 
     /** Observe taps after normal dispatch, so the original button or field still gets the gesture. */
     static final class TapAway {
@@ -80,6 +95,7 @@ final class FormInput {
     private abstract static class PadField extends EditText {
         PadField(Context context) {
             super(context);
+            alignInput(this, Gravity.CENTER_HORIZONTAL);
             setShowSoftInputOnFocus(false);
             if (Build.VERSION.SDK_INT >= 33) setAutoHandwritingEnabled(false);
         }
@@ -105,7 +121,6 @@ final class FormInput {
     static final class AmountField extends PadField {
         private AmountExpression calculation;
         private Consumer<String> preview;
-        private Consumer<String> inlinePreview;
 
         AmountField(Context context) {
             super(context);
@@ -121,14 +136,8 @@ final class FormInput {
             refreshPreview();
         }
 
-        void setInlinePreview(Consumer<String> listener) {
-            inlinePreview = listener;
-            refreshPreview();
-        }
-
         private void refreshPreview() {
             if (preview != null) preview.accept(calculation == null ? "快捷算式" : calculation.preview());
-            if (inlinePreview != null) inlinePreview.accept(calculation == null ? "" : calculation.preview() + " =");
         }
 
         @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {

@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Executes the production report's submitted-rate callback and converted-column projection without Android windows. */
 public final class ReportViewProbe {
@@ -17,11 +18,22 @@ public final class ReportViewProbe {
         Constructor<TripReportView> ctor = TripReportView.class.getDeclaredConstructor(Activity.class);
         ctor.setAccessible(true);
         TripReportView report = ctor.newInstance((Activity)null);
+        // Newer reports capture the full currency set and the spending subset separately.
+        // Retain the older callback so the same probe can reproduce the historical baseline.
+        Class<?>[] original = {Runnable[].class, String.class, Map.class};
+        Class<?>[] withCurrencies = {Set.class, Set.class, Runnable[].class, String.class, Map.class};
         Method submit = Arrays.stream(TripReportView.class.getDeclaredMethods())
-                .filter(m -> m.isSynthetic() && Arrays.equals(m.getParameterTypes(),
-                        new Class<?>[]{Runnable[].class, String.class, Map.class})).findFirst().orElseThrow();
+                .filter(m -> m.isSynthetic() && (Arrays.equals(m.getParameterTypes(), withCurrencies)
+                        || Arrays.equals(m.getParameterTypes(), original)))
+                .findFirst().orElseThrow(() -> new AssertionError("Report submission callback not found"));
         submit.setAccessible(true);
-        submit.invoke(report, new Runnable[]{()->{}}, "EUR", Collections.singletonMap("USD","1.2"));
+        Runnable[] rebuild = {()->{}};
+        Map<String,String> quotes = Collections.singletonMap("USD","1.2");
+        if (Arrays.equals(submit.getParameterTypes(), withCurrencies)) {
+            submit.invoke(report, Set.of("EUR", "USD"), Set.of("USD"), rebuild, "EUR", quotes);
+        } else {
+            submit.invoke(report, rebuild, "EUR", quotes);
+        }
         Method project = TripReportView.class.getDeclaredMethod("convertColumns",List.class);
         project.setAccessible(true);
         int cases = 0;

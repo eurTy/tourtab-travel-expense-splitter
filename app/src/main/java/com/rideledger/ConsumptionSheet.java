@@ -47,7 +47,8 @@ final class ConsumptionSheet {
         dialog = new Dialog(context, R.style.LedgerSheetHost);
         LinearLayout panel = new LinearLayout(context);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int inset = style.dp(LedgerStyle.PAGE_INSET);
+        boolean compact = context.getResources().getConfiguration().screenHeightDp < 700;
+        int inset = style.dp(compact ? 16 : 19);
         panel.setPadding(inset, style.dp(12), inset, inset);
         ScrollView scroll = new ScrollView(context);
         LinearLayout body = new LinearLayout(context);
@@ -61,7 +62,8 @@ final class ConsumptionSheet {
         size.gravity = Gravity.CENTER_HORIZONTAL;
         body.addView(handle, size);
 
-        TextView title = style.heading("消费时间", 16);
+        TextView title = style.heading("消费时间", compact ? 20 : 22);
+        title.setIncludeFontPadding(false);
         if (selected > 0) {
             Button clear = style.button("清除", LedgerStyle.Action.QUIET, () -> {
                 apply.accept(0L, "");
@@ -69,7 +71,7 @@ final class ConsumptionSheet {
             });
             clear.setContentDescription("清除消费时间，按记账时间计算");
             body.addView(style.fittingRow(title, clear), spacing(4));
-        } else body.addView(title, spacing(12));
+        } else body.addView(title, spacing(16));
         if (!zoneName.equals(TimeZone.getDefault().getID()))
             body.addView(style.text(zoneName, LedgerStyle.CAPTION, style.muted));
 
@@ -83,16 +85,16 @@ final class ConsumptionSheet {
         FrameLayout picker = new FrameLayout(context);
         View band = new View(context);
         int rowHeight = month.rowHeight();
-        band.setBackground(style.rounded(style.soft, 0, 10));
+        band.setBackground(style.rounded(style.soft, 0, 13));
         picker.addView(band, new FrameLayout.LayoutParams(-1, rowHeight, Gravity.CENTER));
         LinearLayout row = new LinearLayout(context);
         row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         row.setPadding(style.dp(6), 0, style.dp(6), 0);
         row.setGravity(Gravity.CENTER);
-        row.addView(month, new LinearLayout.LayoutParams(0, -1, 1.15f));
-        row.addView(days, new LinearLayout.LayoutParams(0, -1, 1.15f));
+        row.addView(month, new LinearLayout.LayoutParams(0, -1, 1f));
+        row.addView(days, new LinearLayout.LayoutParams(0, -1, 1f));
         LinearLayout.LayoutParams clockStart = new LinearLayout.LayoutParams(0, -1, .86f);
-        clockStart.setMarginStart(style.dp(12));
+        clockStart.setMarginStart(style.dp(4));
         row.addView(hours, clockStart);
         TextView colon = style.text(":", 16, style.title);
         colon.setTypeface(LedgerStyle.MEDIUM);
@@ -104,11 +106,11 @@ final class ConsumptionSheet {
         row.addView(colon, new LinearLayout.LayoutParams(style.dp(12), -1));
         row.addView(minutes, new LinearLayout.LayoutParams(0, -1, .86f));
         picker.addView(row, new FrameLayout.LayoutParams(-1, Math.round(rowHeight * ConsumptionWheel.VISIBLE_ROWS)));
-        body.addView(picker, spacing(6));
+        body.addView(picker, spacing(12));
         body.addView(error);
 
         LinearLayout actions = new LinearLayout(context);
-        Button cancel = style.button("取消", LedgerStyle.Action.QUIET, dialog::dismiss);
+        Button cancel = style.button("取消", LedgerStyle.Action.OUTLINE, dialog::dismiss);
         Button done = style.button("确定", LedgerStyle.Action.PRIMARY, () -> {
             month.settle();
             days.settle();
@@ -130,7 +132,7 @@ final class ConsumptionSheet {
         });
         actions.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams confirm = new LinearLayout.LayoutParams(0, -2, 2.2f);
-        confirm.setMarginStart(style.dp(8));
+        confirm.setMarginStart(style.dp(12));
         actions.addView(done, confirm);
         panel.addView(actions, spacing(12));
         SheetViewport.show(dialog, style, panel, cancel);

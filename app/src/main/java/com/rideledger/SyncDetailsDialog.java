@@ -1,14 +1,18 @@
 package com.rideledger;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Build;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,7 +28,7 @@ final class SyncDetailsDialog {
     private final Activity activity;
     private final LedgerStyle style;
     private final SimpleDateFormat time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
-    private AlertDialog dialog;
+    private Dialog dialog;
     private LinearLayout body;
     private List<String> rendered = new ArrayList<>();
 
@@ -35,31 +39,52 @@ final class SyncDetailsDialog {
 
     void show() {
         if (isShowing()) return;
+        Dialog shown = new Dialog(activity, R.style.LedgerGlassDialog);
+        shown.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = new LinearLayout(activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(style.dp(19), style.dp(22), style.dp(19), style.dp(18));
+        TextView heading = style.heading("同步详情", 22);
+        heading.setIncludeFontPadding(false);
+        panel.addView(heading);
         ScrollView scroll = new ScrollView(activity);
         body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setClipToPadding(false);
-        int inset = style.dp(LedgerStyle.PAGE_INSET);
-        body.setPadding(inset, style.dp(LedgerStyle.CONTROL_GAP), inset, inset);
-        scroll.addView(body);
-        AlertDialog shown = new AlertDialog.Builder(activity).setTitle("同步详情").setView(scroll)
-                .setNeutralButton("复制", null)
-                .setPositiveButton("关闭", null).create();
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams region = new LinearLayout.LayoutParams(-1, -2, 1);
+        region.topMargin = style.dp(13);
+        region.bottomMargin = style.dp(18);
+        panel.addView(scroll, region);
+
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setBaselineAligned(false);
+        Button copy = style.button("复制", LedgerStyle.Action.OUTLINE, this::copyDiagnostics);
+        copy.setContentDescription("复制同步诊断");
+        Button close = style.button("关闭", LedgerStyle.Action.PRIMARY, shown::dismiss);
+        for (Button button : new Button[]{copy, close}) {
+            button.setTextSize(16);
+            button.setMinHeight(style.dp(51));
+            button.setPadding(style.dp(5), style.dp(8), style.dp(5), style.dp(8));
+        }
+        actions.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 2.2f);
+        size.setMarginStart(style.dp(11));
+        actions.addView(close, size);
+        panel.addView(actions);
+        shown.setContentView(panel);
+        shown.setCanceledOnTouchOutside(true);
         dialog = shown;
         shown.setOnDismissListener(ignored -> { if (dialog == shown) clear(); });
+        Window window = shown.getWindow();
+        style.glassWindow(window, null);
+        window.setLayout(Math.min(Math.round(style.windowWidth() * .89f), style.dp(LedgerStyle.FORM_MAX_WIDTH)), -2);
         dialog.show();
-        style.alertActions(dialog, LedgerStyle.Action.OUTLINE);
-        Button copy = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        if (copy != null) {
-            style.styleAction(copy, LedgerStyle.Action.QUIET);
-            copy.setContentDescription("复制同步诊断");
-            copy.setOnClickListener(v -> copyDiagnostics());
-        }
     }
 
     private void copyDiagnostics() {
         StringBuilder report = new StringBuilder();
-        report.append("RideLedger 同步诊断 (").append(time.format(new Date())).append(")\n");
+        String title = activity.getString(R.string.tourtab_brand) + " 同步诊断";
+        report.append(title).append(" (").append(time.format(new Date())).append(")\n");
         report.append("Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n");
         BluetoothManager btManager = activity.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = btManager == null ? null : btManager.getAdapter();
@@ -72,7 +97,7 @@ final class SyncDetailsDialog {
         }
         ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("RideLedger 同步诊断", report.toString().trim()));
+            clipboard.setPrimaryClip(ClipData.newPlainText(title, report.toString().trim()));
             LedgerStyle.notice(activity, "诊断信息已复制");
         }
     }
@@ -91,7 +116,7 @@ final class SyncDetailsDialog {
         rendered.clear();
     }
 
-    void update(List<SyncEngine.PeerDetail> peers, boolean searching, int pendingReceipts) {
+    void update(LedgerStore.Trip trip, List<SyncEngine.PeerDetail> peers, boolean searching, int pendingReceipts) {
         if (!isShowing()) return;
         List<String> rows = new ArrayList<>();
         String header = searching ? "正在查找队友…" : "";
@@ -107,26 +132,78 @@ final class SyncDetailsDialog {
 
         body.removeAllViews();
         if (!header.isEmpty()) addCaption(header);
+        int self = trip.indexOf(trip.localPerson);
         for (int i = 0; i < peers.size(); i++) {
-            LinearLayout member = new LinearLayout(activity);
-            member.setOrientation(LinearLayout.VERTICAL);
-            style.panel(member, LedgerStyle.CONTROL_RADIUS);
-            int inset = style.dp(LedgerStyle.CARD_INSET);
-            member.setPadding(inset, inset, inset, inset);
-            TextView name = style.sectionHeading(rows.get(2 * i + 1));
-            name.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_ledger_seats, 0, 0, 0);
-            name.setCompoundDrawablePadding(style.dp(LedgerStyle.CONTROL_GAP));
-            member.addView(name);
-            TextView detail = style.text(rows.get(2 * i + 2), LedgerStyle.CAPTION, style.muted);
-            detail.setLineSpacing(style.dp(LedgerStyle.ITEM_GAP), 1f);
-            detail.setPadding(0, style.dp(LedgerStyle.CONTROL_GAP), 0, 0);
-            member.addView(detail);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
-            size.topMargin = style.dp(LedgerStyle.CONTROL_GAP);
-            body.addView(member, size);
+            SyncEngine.PeerDetail peer = peers.get(i);
+            int seat = self >= 0 && i >= self ? i + 1 : i;
+            LinearLayout row = row(style.memberAvatar(peer.name, seat, 30), peer.name);
+            row.setContentDescription(peer.name + "，" + rows.get(2 * i + 2));
+            LinearLayout detail = new LinearLayout(activity);
+            detail.setOrientation(LinearLayout.VERTICAL);
+            detail.setGravity(Gravity.END);
+            TextView state = style.text(connection(peer, false), LedgerStyle.BODY, style.title);
+            state.setTypeface(LedgerStyle.MEDIUM);
+            state.setGravity(Gravity.END);
+            state.setIncludeFontPadding(false);
+            detail.addView(state);
+            if (peer.registered) {
+                String text;
+                boolean active = peer.link != null && peer.link.active;
+                if (peer.pending > 0) text = "待确认 " + peer.pending + " 项";
+                else if (peer.checkedAt > 0) {
+                    long age = System.currentTimeMillis() - peer.checkedAt;
+                    text = active && age >= 0 && age < PeerPresence.RECENT_MILLIS ? "刚刚核对"
+                            : "上次核对 " + time.format(new Date(peer.checkedAt)).substring(5).replace('-', '/');
+                } else text = active ? "核对中" : "暂无核对记录";
+                if (!active && peer.checkedChannel != null && peer.link == null && peer.pending == 0)
+                    text += " · " + ConnectionBadge.channelName(peer.checkedChannel);
+                if (peer.failure != null) text += "\n" + ConnectionBadge.channelName(peer.failure.channel)
+                        + " · " + failureText(peer.failure.stage);
+                TextView sub = style.text(text, LedgerStyle.CAPTION, style.muted);
+                sub.setPadding(0, style.dp(2), 0, 0);
+                sub.setGravity(Gravity.END);
+                sub.setIncludeFontPadding(false);
+                detail.addView(sub);
+            }
+            row.addView(detail, new LinearLayout.LayoutParams(0, -2, 1.55f));
         }
-        String receipts = rows.get(rows.size() - 1);
-        if (!receipts.isEmpty()) addCaption(receipts);
+        if (pendingReceipts > 0) {
+            ImageView icon = new ImageView(activity);
+            icon.setImageResource(R.drawable.ic_ledger_camera);
+            icon.setColorFilter(style.title);
+            icon.setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4));
+            LinearLayout row = row(icon, "小票");
+            View dot = new View(activity);
+            dot.setBackground(style.rounded(style.pendingDot, 0, 3));
+            row.addView(dot, style.dp(5), style.dp(5));
+            TextView value = style.text("待补传 " + pendingReceipts + " 张", LedgerStyle.BODY, style.muted);
+            value.setPaddingRelative(style.dp(7), 0, 0, 0);
+            row.addView(value);
+        }
+    }
+
+    private LinearLayout row(View icon, String label) {
+        if (body.getChildCount() > 0) style.divider(body);
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
+        row.setMinimumHeight(style.dp(64));
+        row.setPadding(0, style.dp(7), 0, style.dp(7));
+        row.addView(icon, style.dp(30), style.dp(30));
+        TextView name = style.text(label, LedgerStyle.BODY, style.ink);
+        name.setPaddingRelative(style.dp(9), 0, style.dp(6), 0);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
+    private String connection(SyncEngine.PeerDetail peer, boolean diagnostic) {
+        if (!peer.registered) return "尚未登记";
+        if (peer.link != null && peer.link.active)
+            return ConnectionBadge.channelName(peer.link.channel) + (diagnostic ? " · 核对中" : " · 已连接");
+        if (peer.connecting) return "连接中";
+        if (peer.link != null) return ConnectionBadge.channelName(peer.link.channel) + " · 刚刚连通";
+        return "无连接";
     }
 
     private void addCaption(String text) {
@@ -137,13 +214,7 @@ final class SyncDetailsDialog {
 
     private String describe(SyncEngine.PeerDetail peer) {
         if (!peer.registered) return "尚未登记";
-        StringBuilder detail = new StringBuilder();
-        if (peer.link != null && peer.link.active) {
-            detail.append(ConnectionBadge.channelName(peer.link.channel)).append(" · 核对中");
-        } else if (peer.connecting) detail.append("连接中");
-        else if (peer.link != null) {
-            detail.append(ConnectionBadge.channelName(peer.link.channel)).append(" · 刚刚连通");
-        } else detail.append("无连接");
+        StringBuilder detail = new StringBuilder(connection(peer, true));
 
         if (peer.pending > 0) detail.append("\n待确认 ").append(peer.pending).append(" 项变更");
         else detail.append("\n暂无待确认变更");

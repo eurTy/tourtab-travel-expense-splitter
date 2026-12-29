@@ -10,7 +10,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Typeface;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,7 +36,9 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -57,7 +60,7 @@ public final class TeamSetupActivity extends LedgerActivity {
     private TeamProtocol.Admission joinFailure;
     private long startedAt, joinedAt;
     private boolean started;
-    private LinearLayout body, identity, invitationPanel;
+    private LinearLayout content, body, footer, identity, invitationPanel, tokenPanel;
     private String displayedInvite;
     private TextView status, count, roster, history, nameConflict, joinHelp;
     private EditText title, name, manual;
@@ -161,6 +164,36 @@ public final class TeamSetupActivity extends LedgerActivity {
 
     private LedgerStore.Trip trip() { return tripId == null ? null : store.getTrip(tripId); }
 
+    @Override public void onBackPressed() {
+        if (JOIN.equals(mode) && tripId == null && preview != null) {
+            // Back from the invitation preview returns to the same scanner/token form.
+            resetPreview();
+            updateText(status, "");
+            body.requestFocus();
+        } else super.onBackPressed();
+    }
+
+    private LinearLayout card(LinearLayout parent, int gap) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setClipToPadding(false);
+        style.panel(card, LedgerStyle.CARD_RADIUS);
+        card.setPadding(dp(17), dp(15), dp(17), dp(11));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(gap);
+        parent.addView(card, size);
+        return card;
+    }
+
+    private void setAction(String label, Runnable click) {
+        footer.removeAllViews();
+        Button action = style.button(label, LedgerStyle.Action.PRIMARY, click);
+        action.setTextSize(16);
+        action.setMinHeight(dp(52));
+        footer.addView(action, new LinearLayout.LayoutParams(-1, -2));
+        footer.setVisibility(View.VISIBLE);
+    }
+
     private void show() {
         if (companions != null) companions.dismiss();
         companions = null;
@@ -169,6 +202,8 @@ public final class TeamSetupActivity extends LedgerActivity {
         seat = null;
         identity = null;
         invitationPanel = null;
+        tokenPanel = null;
+        preview = null;
         displayedInvite = null;
         count = roster = history = nameConflict = joinHelp = null;
         ready = retry = changeName = otherTrip = null;
@@ -189,45 +224,55 @@ public final class TeamSetupActivity extends LedgerActivity {
         scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (b - t != ob - ot) revealNameError();
         });
-        LinearLayout content = new LinearLayout(this);
+        content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setClipToPadding(false);
         int pageInset = dp(LedgerStyle.PAGE_INSET);
-        content.setPadding(pageInset, dp(LedgerStyle.CONTROL_GAP), pageInset, dp(24));
+        content.setPadding(pageInset, dp(12), pageInset, dp(18));
         scroll.addView(content);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
+        body = card(content, 0);
         body.setFocusableInTouchMode(true);
-        style.panel(body, LedgerStyle.CARD_RADIUS);
-        int cardInset = dp(LedgerStyle.CARD_INSET);
-        body.setPadding(cardInset, cardInset, cardInset, cardInset);
-        content.addView(body, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(secondaryBackdrop(style));
-        root.addView(style.topBar(heading, this::finish));
+        root.addView(style.topBar(heading, this::onBackPressed));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        footer = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int inset = style.contentInset(MeasureSpec.getSize(widthSpec), LedgerStyle.PAGE_INSET,
+                        LedgerStyle.FORM_MAX_WIDTH);
+                if (getPaddingStart() != inset) setPaddingRelative(inset, dp(6), inset, dp(12));
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        footer.setVisibility(View.GONE);
+        root.addView(footer, new LinearLayout.LayoutParams(-1, -2));
         FormInput.fitActivityWindow(getWindow(), root);
         setContentView(root);
         if (JOIN.equals(mode)) joining(current);
         else organizing(current);
-        body.requestFocus();
+        if (preview == null) body.requestFocus();
         refresh();
     }
 
     private void organizing(LedgerStore.Trip current) {
         CompanionProfiles profiles = new CompanionProfiles(this, store);
         if (current == null) {
+            body.setPadding(dp(19), dp(6), dp(19), dp(9));
             title = input(body, "旅行名称", 80);
+            style.divider(body);
             addSelfName(body, null);
             FormInput.next(title, name);
+            style.divider(body);
             showTeamSize();
             companions = new CompanionPicker(this, style, profiles, title, expected);
-            body.addView(companions, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams list = new LinearLayout.LayoutParams(-1, -2);
+            list.topMargin = dp(LedgerStyle.SECTION_GAP);
+            content.addView(companions, list);
             status = text(body, "", LedgerStyle.LABEL, style.muted);
             clearStatusOnEdit(title);
             clearStatusOnEdit(name);
-            button(body, "生成邀请", LedgerStyle.Action.PRIMARY, () -> {
+            setAction("生成邀请", () -> {
                 if (!value(title).isEmpty() && !validateSelfName(null)) return;
                 try {
                     LedgerStore.Trip created = creator.create(value(title), value(name), expected.getProgress());
@@ -261,8 +306,11 @@ public final class TeamSetupActivity extends LedgerActivity {
             TextView summary = text(body, "历史同伴 · " + peers.size() + " 位", LedgerStyle.LABEL, style.muted);
             summary.setTypeface(LedgerStyle.MEDIUM);
             summary.setPadding(0, dp(16), 0, 0);
+            // Only abbreviate the summary. Same-name profiles retain distinct identities in the picker.
+            Map<String, Integer> occurrences = new LinkedHashMap<>();
+            for (CompanionProfiles.Profile peer : peers) occurrences.merge(peer.name, 1, Integer::sum);
             List<String> names = new ArrayList<>();
-            for (CompanionProfiles.Profile peer : peers) names.add(peer.name);
+            occurrences.forEach((name, n) -> names.add(n == 1 ? name : name + " ×" + n));
             TextView people = text(body, String.join("、", names), LedgerStyle.CAPTION, style.ink);
             people.setMaxLines(2);
             people.setEllipsize(TextUtils.TruncateAt.END);
@@ -361,6 +409,15 @@ public final class TeamSetupActivity extends LedgerActivity {
 
     private void joining(LedgerStore.Trip current) {
         if (current == null) {
+            ImageView scan = new ImageView(this);
+            scan.setImageResource(R.drawable.ic_ledger_join);
+            scan.setColorFilter(style.muted);
+            scan.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams icon = new LinearLayout.LayoutParams(dp(77), dp(77));
+            icon.gravity = Gravity.CENTER_HORIZONTAL;
+            icon.topMargin = icon.bottomMargin = dp(38);
+            body.addView(scan, icon);
+            body.setPadding(dp(17), dp(12), dp(17), dp(17));
             button(body, "扫码加入", LedgerStyle.Action.PRIMARY, this::openScanner);
             button(body, "相册选图", LedgerStyle.Action.OUTLINE, () -> {
                 Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
@@ -368,21 +425,30 @@ public final class TeamSetupActivity extends LedgerActivity {
                 try { startActivityForResult(pick, IMAGE); }
                 catch (ActivityNotFoundException ignored) { updateText(status, "相册不可用，请使用令牌"); }
             });
-            tokenToggle = button(body, "令牌加入", LedgerStyle.Action.QUIET, () -> setTokenExpanded(!tokenExpanded));
-            manual = new EditText(this);
+            tokenPanel = card(content, LedgerStyle.SECTION_GAP);
+            tokenPanel.setPadding(dp(17), dp(4), dp(17), dp(10));
+            tokenToggle = button(tokenPanel, "令牌加入", LedgerStyle.Action.QUIET, () -> setTokenExpanded(!tokenExpanded));
+            tokenToggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            tokenToggle.setPadding(0, dp(4), 0, dp(4));
+            tokenToggle.setTextSize(16);
+            manual = FormInput.textField(this);
             manual.setContentDescription("备用令牌");
             manual.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             manual.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             manual.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4096)});
             manual.setMaxLines(4);
             style.boxedInput(manual);
-            body.addView(manual, new LinearLayout.LayoutParams(-1, -2));
-            readToken = button(body, "读取令牌", LedgerStyle.Action.OUTLINE, () -> readInvite(value(manual)));
+            tokenPanel.addView(manual, new LinearLayout.LayoutParams(-1, -2));
+            readToken = button(tokenPanel, "读取令牌", LedgerStyle.Action.OUTLINE, () -> readInvite(value(manual)));
             setTokenExpanded(tokenExpanded);
             identity = new LinearLayout(this);
             identity.setOrientation(LinearLayout.VERTICAL);
-            body.addView(identity);
-            status = text(body, "", LedgerStyle.LABEL, style.muted);
+            identity.setClipChildren(false);
+            identity.setFocusableInTouchMode(true);
+            identity.setVisibility(View.GONE);
+            content.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            status = text(content, "", LedgerStyle.LABEL, style.muted);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             clearStatusOnEdit(manual);
             if (invitation != null) readInvite(invitation);
         } else {
@@ -417,6 +483,20 @@ public final class TeamSetupActivity extends LedgerActivity {
         show();
     }
 
+    private void resetPreview() {
+        invitation = null;
+        preview = null;
+        name = null;
+        nameConflict = null;
+        seat = null;
+        identity.removeAllViews();
+        identity.setVisibility(View.GONE);
+        footer.removeAllViews();
+        footer.setVisibility(View.GONE);
+        body.setVisibility(View.VISIBLE);
+        tokenPanel.setVisibility(View.VISIBLE);
+    }
+
     private void readInvite(String code) {
         try {
             LedgerStore.Trip next = joiner.preview(code);
@@ -425,28 +505,70 @@ public final class TeamSetupActivity extends LedgerActivity {
             preview = next;
             invitation = code;
             identity.removeAllViews();
-            tripLabels(identity, preview);
+            previewMembers(card(identity, 0), preview);
+            LinearLayout details = card(identity, LedgerStyle.SECTION_GAP);
             name = null;
             nameConflict = null;
             seat = null;
             if (preview.team.openSeats) {
-                addSelfName(identity, preview);
+                addSelfName(details, preview);
+                addReservedNames(details, preview);
                 if (draft != null) name.setText(draft);
                 clearStatusOnEdit(name);
-                addReservedNames(identity, preview);
             } else {
-                text(identity, "请选择本人名称", LedgerStyle.LABEL, style.muted);
-                seat = choices(identity, preview);
+                text(details, "请选择本人名称", LedgerStyle.LABEL, style.muted);
+                seat = choices(details, preview);
                 seat.setOnCheckedChangeListener((group, id) -> updateText(status, ""));
             }
-            button(identity, "确认加入", LedgerStyle.Action.PRIMARY, this::submitJoin);
+            FormInput.hideSystemKeyboard(manual);
+            body.setVisibility(View.GONE);
+            tokenPanel.setVisibility(View.GONE);
+            identity.setVisibility(View.VISIBLE);
+            identity.requestFocus();
+            setAction("确认加入", this::submitJoin);
             updateText(status, "");
         } catch (Exception error) {
-            invitation = null;
-            preview = null;
-            identity.removeAllViews();
+            resetPreview();
             inline(error);
         }
+    }
+
+    private void previewMembers(LinearLayout panel, LedgerStore.Trip invite) {
+        // The invitation carries released names, not an authoritative roster. Only use
+        // known names from this same team and never count an unnamed seat as occupied.
+        LedgerStore.Trip local = store.getTrip(invite.id);
+        boolean known = local != null && local.team != null && local.removed == invite.removed
+                && invite.team.fingerprint.equals(local.team.fingerprint) && invite.secret.equals(local.secret);
+        TextView total = style.text(invite.people() + " 人小队", LedgerStyle.LABEL, style.muted);
+        TextView heading = style.sectionHeading(invite.name);
+        panel.addView(style.fittingRow(heading, total));
+        int count = 0;
+        for (int i = 0; i < invite.people(); i++) {
+            String member = invite.member(i);
+            if (invite.seatNames.containsKey(member)) continue;
+            String person = known ? local.seatNames.get(member) : null;
+            if (person == null && member.equals(invite.team.member(0))) person = invite.nameOf(member);
+            if (person == null || person.isEmpty()) continue;
+            if (count++ > 0) style.divider(panel);
+            LinearLayout row = personRow(person, i);
+            row.addView(style.text("已加入", LedgerStyle.LABEL, style.muted));
+            panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (count + invite.seatNames.size() == invite.people())
+            total.setText(count + " / " + invite.people() + " 人");
+    }
+
+    private LinearLayout personRow(String person, int index) {
+        LinearLayout row = new ShapeTouch.Row(this);
+        row.setBaselineAligned(false);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(60));
+        row.addView(style.memberAvatar(person, index, 30), dp(30), dp(30));
+        TextView label = style.text(person, 16, style.title);
+        label.setTypeface(LedgerStyle.MEDIUM);
+        label.setPaddingRelative(dp(11), dp(7), dp(8), dp(7));
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        return row;
     }
 
     private void setTokenExpanded(boolean expanded) {
@@ -596,7 +718,14 @@ public final class TeamSetupActivity extends LedgerActivity {
     }
 
     private void selectResult() { setResult(RESULT_OK, new Intent().putExtra(TRIP, tripId)); }
-    private void inline(Exception error) { updateText(status, error.getMessage() == null ? "操作失败，请重试" : error.getMessage()); }
+    private void inline(Exception error) {
+        updateText(status, error.getMessage() == null ? "操作失败，请重试" : error.getMessage());
+        TextView message = status;
+        message.post(() -> {
+            if (message.isShown()) message.requestRectangleOnScreen(
+                    new Rect(0, 0, message.getWidth(), message.getHeight()), true);
+        });
+    }
     private String value(EditText field) { return field.getText().toString().trim(); }
     private int dp(int value) { return style.dp(value); }
 
@@ -617,9 +746,15 @@ public final class TeamSetupActivity extends LedgerActivity {
     }
 
     private EditText input(LinearLayout parent, String label, int length) {
-        TextView caption = text(parent, label, LedgerStyle.BODY, style.muted);
-        caption.setTypeface(LedgerStyle.MEDIUM);
-        EditText field = new EditText(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
+        row.setMinimumHeight(dp(61));
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        TextView caption = style.text(label, LedgerStyle.BODY, style.muted);
+        caption.setPaddingRelative(0, dp(6), dp(10), dp(6));
+        row.addView(caption);
+        EditText field = FormInput.textField(this);
         field.setId(View.generateViewId());
         caption.setLabelFor(field.getId());
         field.setContentDescription(label);
@@ -630,9 +765,20 @@ public final class TeamSetupActivity extends LedgerActivity {
         // Keep the keyboard's Next/Done actions while allowing long names to wrap on screen.
         field.setHorizontallyScrolling(false);
         field.setMaxLines(3);
-        style.boxedInput(field);
+        field.setBackground(null);
+        field.setTypeface(Typeface.DEFAULT_BOLD);
+        field.setTextColor(style.title);
+        field.setTextSize(16);
+        field.setMinimumHeight(dp(61));
+        field.setPadding(0, dp(9), 0, dp(9));
         FormInput.done(field);
-        parent.addView(field, new LinearLayout.LayoutParams(-1, -2));
+        row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        caption.setMinimumHeight(dp(48));
+        caption.setGravity(Gravity.CENTER_VERTICAL);
+        caption.setOnClickListener(v -> {
+            field.requestFocus();
+            FormInput.showSystemKeyboard(field);
+        });
         return field;
     }
 
@@ -708,19 +854,65 @@ public final class TeamSetupActivity extends LedgerActivity {
 
     private void addReservedNames(LinearLayout parent, LedgerStore.Trip invite) {
         if (invite.seatNames.isEmpty()) return;
-        text(parent, "待接管席位", LedgerStyle.LABEL, style.muted);
+        LinearLayout reserved = new LinearLayout(this);
+        reserved.setOrientation(LinearLayout.VERTICAL);
+        reserved.setClipChildren(false);
+        reserved.addView(style.sectionHeading("待接管席位"));
+        parent.addView(reserved, 0, new LinearLayout.LayoutParams(-1, -2));
         EditText field = name;
+        List<LinearLayout> options = new ArrayList<>();
         for (int i = 0; i < invite.people(); i++) {
             String original = invite.seatNames.get(invite.member(i));
             if (original == null || original.isEmpty()) continue;
-            Button fill = button(parent, original, LedgerStyle.Action.TINT, () -> {
+            LinearLayout fill = personRow(original, i);
+            fill.setTag(original);
+            fill.setFocusable(true);
+            fill.setContentDescription("填入原名，" + original);
+            TextView check = style.text("✓", 18, style.primary);
+            check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            check.setDuplicateParentStateEnabled(true);
+            check.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_selected}, {}},
+                    new int[]{style.primary, android.graphics.Color.TRANSPARENT}));
+            fill.addView(check);
+            StateListDrawable face = new StateListDrawable();
+            face.addState(new int[]{android.R.attr.state_selected}, style.rounded(style.nested, style.primary, 17));
+            face.addState(new int[0], style.controlFace(17));
+            fill.setBackground(style.ripple(face, 17));
+            fill.setPaddingRelative(dp(15), 0, dp(15), 0);
+            LedgerStyle.pressFeedback(fill);
+            fill.setOnClickListener(v -> {
+                LedgerStyle.hapticTick(v);
                 field.setText(original);
                 field.setSelection(field.length());
             });
-            fill.setContentDescription("填入原名，" + original);
-            fill.setSingleLine(false);
-            fill.setTextSize(LedgerStyle.LABEL);
+            LinearLayout.LayoutParams item = new LinearLayout.LayoutParams(-1, -2);
+            item.topMargin = dp(12);
+            reserved.addView(fill, item);
+            options.add(fill);
         }
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String entered = s.toString().trim();
+                // Never highlight two similar names. The existing admission check still decides the seat.
+                LinearLayout match = null;
+                boolean ambiguous = false;
+                for (LinearLayout option : options) {
+                    String original = (String) option.getTag();
+                    if (original.equalsIgnoreCase(entered)) {
+                        match = option;
+                        ambiguous = false;
+                        break;
+                    }
+                    if (TeamRoster.matches(entered, original)) {
+                        ambiguous |= match != null;
+                        match = option;
+                    }
+                }
+                for (LinearLayout option : options) option.setSelected(!ambiguous && option == match);
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
     }
 
     private RadioGroup choices(LinearLayout parent, LedgerStore.Trip invite) {
@@ -751,15 +943,12 @@ public final class TeamSetupActivity extends LedgerActivity {
     private void showTeamSize() {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(52));
         body.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        header.setPadding(0, dp(10), 0, 0);
         TextView label = text(header, "小队人数", LedgerStyle.BODY, style.muted);
-        label.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_ledger_seats, 0, 0, 0);
-        label.setCompoundDrawablePadding(dp(LedgerStyle.CONTROL_GAP));
-        label.setTypeface(LedgerStyle.MEDIUM);
         label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        TextView value = text(header, "1 人", LedgerStyle.LABEL, style.primary);
-        style.statusMark(value, false);
+        TextView value = text(header, "1 人", 16, style.title);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
         value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         expected = new SeekBar(this);
@@ -767,13 +956,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         expected.setMax(Team.MAX_DEVICES);
         expected.setProgress(1);
         expected.setContentDescription("小队人数，1 人，包括你");
-        expected.setThumbTintList(ColorStateList.valueOf(style.primary));
-        expected.setProgressTintList(ColorStateList.valueOf(style.primary));
-        GradientDrawable tick = new GradientDrawable();
-        tick.setShape(GradientDrawable.OVAL);
-        tick.setSize(dp(5), dp(5));
-        tick.setColor(style.fieldLine);
-        expected.setTickMark(tick);
+        MemberSheet.styleSlider(expected, style, false);
         expected.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar slider, int people, boolean fromUser) {
                 value.setText(people + " 人");

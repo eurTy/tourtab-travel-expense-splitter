@@ -46,7 +46,7 @@ final class PaymentSplitSheet {
     private final String initialPaymentCurrency;
     private final LinearLayout content;
     private final ExpensePaymentFields paymentFields;
-    private final TextView[] shareNames;
+    private final ExpensePaymentFields.MemberLabel[] shareNames;
     private EditText[] shares;
     private LedgerStore.Trip trip;
     private String splitCurrency;
@@ -73,7 +73,7 @@ final class PaymentSplitSheet {
         content.setPadding(dp(20), dp(4), dp(20), dp(8));
         content.setFocusableInTouchMode(true);
         content.setDescendantFocusability(LinearLayout.FOCUS_BEFORE_DESCENDANTS);
-        shareNames = new TextView[trip.people()];
+        shareNames = new ExpensePaymentFields.MemberLabel[trip.people()];
 
         if (sheetMode == Mode.MULTI_PAYER) {
             paymentFields = new ExpensePaymentFields(activity, forms, style, trip, () -> currencyCode,
@@ -129,7 +129,7 @@ final class PaymentSplitSheet {
         if (paymentFields != null) paymentFields.updateRoster(latest);
         for (int i = 0; i < shareNames.length; i++) {
             String member = trip.member(i);
-            if (shareNames[i] != null) shareNames[i].setText(memberName(member));
+            if (shareNames[i] != null) shareNames[i].bind(memberName(member));
             if (shares != null) shares[i].setContentDescription("分摊金额，" + memberName(member));
         }
     }
@@ -154,23 +154,27 @@ final class PaymentSplitSheet {
             LinearLayout row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBaselineAligned(false);
-            shares[i] = forms.compactAmount(row, memberName(member), "0", LedgerStyle.LABEL);
+            row.setMinimumHeight(dp(66));
+            shareNames[i] = new ExpensePaymentFields.MemberLabel(activity, style, i);
+            shareNames[i].bind(memberName(member));
+            row.addView(shareNames[i], new LinearLayout.LayoutParams(0, -2, 1));
+            shares[i] = forms.field(shareNames[i].name, "0", true);
+            forms.sheetAmount(shares[i]);
             shares[i].setContentDescription("分摊金额，" + memberName(member));
-            shareNames[i] = (TextView) row.getChildAt(0);
-            shareNames[i].setLayoutParams(new LinearLayout.LayoutParams(0, -2, 2));
-            shares[i].setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-            shares[i].setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            int width = Math.min(dp(143), Math.max(dp(93), (style.windowWidth() - dp(40)) * 2 / 5));
+            row.addView(shares[i], new LinearLayout.LayoutParams(width, -2));
             if (originalCustom != null && displayCurrency.equals(originalCustom.currency))
                 shares[i].setText(Money.amountText(originalCustom.share(member), displayCurrency));
             if (i > 0) FormInput.next(shares[i - 1], shares[i]);
             content.addView(row, fullWidth(4));
         }
         FormInput.done(shares[shares.length - 1]);
-        TextView total = style.heading("", LedgerStyle.SECTION_TITLE);
-        total.setFontFeatureSettings("tnum");
+        style.divider(content);
+        TextView total = PaymentTotalsView.totalLine(style);
+        total.setPadding(0, dp(14), 0, dp(6));
         content.addView(total, fullWidth(4));
         Runnable update = () -> {
-            try { total.setText("分摊合计 " + Money.format(readSplit().total, displayCurrency)); }
+            try { PaymentTotalsView.setTotal(total, style, "分摊合计", Money.format(readSplit().total, displayCurrency)); }
             catch (Exception invalid) { total.setText(invalid.getMessage()); }
         };
         for (EditText input : shares) input.addTextChangedListener(new TextWatcher() {

@@ -115,13 +115,16 @@ public class LedgerAudit217 {
         examples.put("halfCent",new JSONObject().put("input","2.46 USD paid by A, 2 members equal, 1 EUR=1.2 USD")
             .put("exact",exact).put("observed",new JSONArray(debt)));
     }
-    static void guards() throws Exception {
+    static void guards(String version) throws Exception {
         LedgerStore.Trip t=make(2);
         LedgerActions.CustomSplit custom=LedgerActions.customSplit(t,"CNY",new String[]{"30","29"});
         String result="accepted";
         try { expense(t,new String[]{"CNY","USD"},new String[]{"60","20"},false,custom); }
         catch(IllegalArgumentException ex){result=ex.getMessage();}
-        check("mixed custom guard","多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担",result);
+        String rejection = version.matches("0\\.2\\.(17|18|19|20|21)")
+                ? "多币种多人付款暂不支持自定义分摊，请选择全员平摊或各自承担"
+                : "多币种付款仅支持全员平摊或各自承担";
+        check("mixed custom guard", rejection, result);
         LedgerStore.Event sameCurrency=expense(t,new String[]{"CNY","CNY"},new String[]{"36","23"},false,custom);
         check("same currency custom still accepted","custom",sameCurrency.data.getString("mode"));
         check("same currency custom 30/29 shares",2900L,sameCurrency.data.getJSONObject("shares").getLong("m2"));
@@ -180,7 +183,7 @@ public class LedgerAudit217 {
             String.class,String.class,boolean.class,LedgerActions.CustomSplit.class,ExpensePayments.class,String.class);
         encode.setAccessible(true);
         publicKey=Team.encode(KeyPairGenerator.getInstance("EC").generateKeyPair().getPublic().getEncoded());
-        worked(false); worked(true); rounding(); guards(); editToSingle("USD"); editToSingle("JPY");
+        worked(false); worked(true); rounding(); guards(args[1]); editToSingle("USD"); editToSingle("JPY");
         JSONObject result=new JSONObject().put("release",args[1]).put("passed",new JSONArray(passes))
             .put("failures",failures).put("examples",examples);
         Files.writeString(output.resolve("results.json"),result.toString(2));

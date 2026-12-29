@@ -10,7 +10,6 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -108,8 +107,6 @@ final class LedgerReport {
         LedgerStore.Summary summary = snapshot.totals();
         LedgerReview review = new LedgerReview(trip, summary, snapshot.receipts);
         List<LedgerReview.Row> records = new ArrayList<>(review.records);
-        records.sort(Comparator.comparingLong((LedgerReview.Row row) -> ExpenseTime.at(row.event))
-                .thenComparing(row -> row.id).reversed());
 
         int spendingCount = 0;
         Amounts funds = new Amounts(), repayments = new Amounts();
@@ -327,8 +324,7 @@ final class LedgerReport {
     }
 
     private static String day(LedgerReview.Row row) {
-        String time = ExpenseTime.tagged(row.event)
-                ? ExpenseTime.format(ExpenseTime.at(row.event), ExpenseTime.zone(row.event.data)) : row.time;
+        String time = row.recordTime();
         return time.substring(0, time.indexOf(' '));
     }
 

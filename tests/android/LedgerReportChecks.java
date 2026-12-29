@@ -29,6 +29,42 @@ final class LedgerReportChecks {
         csvExport();
     }
 
+    static void recordTimeline() throws Exception {
+        String id = UUID.randomUUID().toString();
+        String key = Team.encode(KeyPairGenerator.getInstance("EC").generateKeyPair().getPublic().getEncoded());
+        Team team = new Team(id, UUID.randomUUID().toString(), key, Arrays.asList("甲", "乙"));
+        LedgerStore.Trip trip = new LedgerStore.Trip(id, "跨年旅行", "", "", "", "m1", team);
+        long paid = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).parse("2026-12-30 09:00").getTime();
+        long stay = java.time.Instant.parse("2026-12-31T15:30:00Z").toEpochMilli();
+        JSONObject hotel = expense("m1", "CNY", 300, "shared", "Hotel", team.shares(300, "m1", false));
+        JSONObject meal = expense("m1", "CNY", 200, "shared", "Meal", team.shares(200, "m1", false));
+        JSONObject ticket = expense("m1", "CNY", 100, "shared", "Ticket", team.shares(100, "m1", false));
+        LedgerStore.Snapshot snapshot = new LedgerStore.Snapshot(trip, Arrays.asList(
+                event(trip, "hotel", "expense", paid, ExpenseTime.apply(hotel, stay, "Asia/Tokyo")),
+                event(trip, "cash", "topup", paid + 60000, money("CNY", 1000).put("person", "m1")),
+                event(trip, "meal", "expense", paid + 120000, meal),
+                event(trip, "ticket", "expense", paid + 180000,
+                        ExpenseTime.apply(ticket, paid - 86400000, "Asia/Tokyo"))));
+        LedgerStore.Summary totals = snapshot.totals();
+        List<LedgerReview.Row> rows = new LedgerReview(trip, totals).records;
+        for (List<LedgerReview.Row> list : Arrays.asList(rows, LedgerReport.from(snapshot).records)) {
+            equal("hotel,meal,cash,ticket", String.join(",", list.stream().map(row -> row.id).toArray(String[]::new)),
+                    "prepaid, ordinary, cash and backdated order");
+            equal("2027-01-01 00:30", list.get(0).recordTime(), "consumption day in the selected time zone");
+            equal("2026-12-30 09:00", list.get(0).time, "original payment time");
+            equal("2026-12-30 09:02", list.get(1).recordTime(), "ordinary payment fallback");
+            equal("2026-12-30 09:01", list.get(2).recordTime(), "top-up timestamp");
+        }
+        require(totals.visible.get(0).id.equals("ticket") && rows.get(0).event.at == paid,
+                "display sorting changed the financial timeline");
+        StringWriter csv = new StringWriter();
+        LedgerCsv.write(csv, snapshot);
+        String exported = csv.toString();
+        require(exported.indexOf("Hotel") >= 0 && exported.indexOf("Hotel") < exported.indexOf("Meal")
+                        && exported.indexOf("Meal") < exported.indexOf("Ticket"),
+                "export order did not follow the visible records");
+    }
+
     private static void mixedCurrencyExpense() throws Exception {
         String id = UUID.randomUUID().toString();
         String key = Team.encode(KeyPairGenerator.getInstance("EC").generateKeyPair().getPublic().getEncoded());

@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -46,9 +47,20 @@ final class CompanionManager {
         this.onChanged = onChanged;
     }
 
-    /** Common row for the travel picker and the manager. The caller owns selection. */
-    static LinearLayout row(Activity activity, LedgerStyle style, CompanionProfiles.Profile profile,
-                            boolean checked, Runnable toggle) {
+    static Button link(LedgerStyle style, String label, Runnable action) {
+        Button button = style.button(label, LedgerStyle.Action.QUIET, action);
+        Drawable arrow = button.getContext().getDrawable(R.drawable.ic_ledger_next).mutate();
+        arrow.setTint(style.muted);
+        arrow.setBounds(0, 0, style.dp(16), style.dp(16));
+        button.setCompoundDrawablesRelative(null, null, arrow, null);
+        button.setCompoundDrawablePadding(style.dp(5));
+        button.setTextSize(LedgerStyle.LABEL);
+        button.setPaddingRelative(style.dp(8), style.dp(6), 0, style.dp(6));
+        return button;
+    }
+
+    /** The entire line is a single accessible check target in lists and split history. */
+    static LinearLayout checkRow(Activity activity, LedgerStyle style) {
         LinearLayout row = new LinearLayout(activity) {
             @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(info);
@@ -59,22 +71,14 @@ final class CompanionManager {
         };
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBaselineAligned(false);
-        row.setMinimumHeight(style.dp(60));
         row.setBackground(style.ripple(null, LedgerStyle.CONTROL_RADIUS));
-        row.setPaddingRelative(style.dp(12), style.dp(9), style.dp(12), style.dp(9));
-        String subtitle = profile.releasedOnly ? "已释放 · " + profile.lastTrip : profile.lastTrip;
-        row.setContentDescription(profile.name + "，" + subtitle + "，" + profile.tripCount + " 次同行");
         row.setFocusable(true);
-        row.setOnClickListener(v -> {
-            LedgerStyle.hapticTick(v);
-            toggle.run();
-        });
         LedgerStyle.pressFeedback(row);
 
         int[] selected = {android.R.attr.state_selected};
         TextView mark = style.text("✓", LedgerStyle.CAPTION, style.onPrimary);
         mark.setDuplicateParentStateEnabled(true);
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         mark.setIncludeFontPadding(false);
         mark.setGravity(Gravity.CENTER);
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -83,28 +87,44 @@ final class CompanionManager {
         ring.addState(new int[0], style.rounded(0, style.hint, LedgerStyle.PILL_RADIUS));
         mark.setBackground(ring);
         mark.setTextColor(new ColorStateList(new int[][]{selected, {}}, new int[]{style.onPrimary, Color.TRANSPARENT}));
-        row.addView(mark, new LinearLayout.LayoutParams(style.dp(20), style.dp(20)));
+        row.addView(mark, new LinearLayout.LayoutParams(style.dp(23), style.dp(23)));
+        return row;
+    }
+
+    static LinearLayout row(Activity activity, LedgerStyle style, CompanionProfiles.Profile profile,
+                            Runnable toggle) {
+        LinearLayout row = checkRow(activity, style);
+        row.setMinimumHeight(style.dp(73));
+        row.setPadding(0, style.dp(9), 0, style.dp(9));
+        String subtitle = profile.releasedOnly ? "已释放 · " + profile.lastTrip : profile.lastTrip;
+        row.setContentDescription(profile.name + "，" + subtitle + "，" + profile.tripCount + " 次同行");
+        row.setOnClickListener(v -> {
+            LedgerStyle.hapticTick(v);
+            toggle.run();
+        });
 
         LinearLayout names = new LinearLayout(activity);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        TextView name = style.text(profile.name, LedgerStyle.BODY, style.title);
-        name.setTypeface(LedgerStyle.MEDIUM);
+        TextView name = style.text(profile.name, 16, style.title);
+        name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        name.setIncludeFontPadding(false);
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         names.addView(name);
-        TextView trip = style.text(subtitle, LedgerStyle.CAPTION, style.muted);
-        trip.setMaxLines(1);
+        TextView trip = style.text(subtitle, LedgerStyle.LABEL, style.muted);
+        trip.setIncludeFontPadding(false);
+        trip.setPadding(0, style.dp(2), 0, 0);
+        trip.setMaxLines(2);
         trip.setEllipsize(TextUtils.TruncateAt.END);
         names.addView(trip);
         LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 1);
-        middle.setMarginStart(style.dp(10));
+        middle.setMarginStart(style.dp(13));
         middle.setMarginEnd(style.dp(8));
         row.addView(names, middle);
         TextView count = style.text(profile.tripCount + " 次", LedgerStyle.LABEL, style.muted);
         count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(count);
-        row.setSelected(checked);
         return row;
     }
 
@@ -113,30 +133,29 @@ final class CompanionManager {
         sheet = new Dialog(activity, R.style.LedgerSheetHost);
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int inset = style.dp(LedgerStyle.PAGE_INSET);
-        panel.setPadding(inset, style.dp(12), inset, inset);
+        int inset = style.dp(19);
+        panel.setPadding(inset, style.dp(12), inset, style.dp(10));
         View handle = new View(activity);
         handle.setBackground(style.rounded(style.divider, 0, 3));
         LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(style.dp(36), style.dp(4));
         grip.gravity = Gravity.CENTER_HORIZONTAL;
         panel.addView(handle, grip);
 
-        title = style.heading("旅伴管理", LedgerStyle.SECTION_TITLE);
-        LinearLayout tools = new LinearLayout(activity);
-        switchList = style.button("已移除", LedgerStyle.Action.QUIET, () -> {
+        TextView heading = style.heading("旅伴管理", 22);
+        heading.setIncludeFontPadding(false);
+        panel.addView(heading, full(14));
+        title = style.text("历史同伴", LedgerStyle.LABEL, style.muted);
+        switchList = link(style, "已移除", () -> {
             removed = !removed;
             reload();
         });
-        tools.addView(switchList);
-        Button close = style.button("完成", LedgerStyle.Action.QUIET, this::dismiss);
-        tools.addView(close);
-        panel.addView(style.fittingRow(title, tools), full(4));
+        LinearLayout header = style.fittingRow(title, switchList);
+        header.setMinimumHeight(style.dp(42));
+        panel.addView(header, full(4));
 
         ScrollView scroll = new ScrollView(activity);
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setBackground(style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS));
-        list.setClipToOutline(true);
         scroll.addView(list, new ScrollView.LayoutParams(-1, -2));
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
         error = style.text("", LedgerStyle.CAPTION, style.warning);
@@ -145,15 +164,20 @@ final class CompanionManager {
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setBaselineAligned(false);
-        alias = style.button("别名", LedgerStyle.Action.QUIET, this::editAlias);
+        alias = style.button("别名", LedgerStyle.Action.TINT, this::editAlias);
         remove = style.button("移除", LedgerStyle.Action.TINT, this::remove);
         action = style.button("合并", LedgerStyle.Action.PRIMARY, this::applySelection);
         for (Button control : new Button[]{alias, remove, action}) {
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
-            if (control != action) size.setMarginEnd(style.dp(LedgerStyle.CONTROL_GAP));
+            control.setMinHeight(style.dp(52));
+            control.setPadding(style.dp(4), style.dp(8), style.dp(4), style.dp(8));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, control == action ? 1.65f : 1f);
+            if (control != action) size.setMarginEnd(style.dp(9));
             actions.addView(control, size);
         }
         panel.addView(actions, full(12));
+        Button close = style.button("完成", LedgerStyle.Action.QUIET, this::dismiss);
+        close.setTextSize(16);
+        panel.addView(close, full(6));
         removed = false;
         reload();
         SheetViewport.show(sheet, style, panel, close);
@@ -175,14 +199,14 @@ final class CompanionManager {
         List<CompanionProfiles.Profile> visible = profiles.list(false);
         List<CompanionProfiles.Profile> hidden = profiles.list(true);
         if (visible.isEmpty() || hidden.isEmpty()) removed = visible.isEmpty() && !hidden.isEmpty();
-        title.setText(removed ? "已移除" : "旅伴管理");
+        title.setText(removed ? "已移除" : "历史同伴");
         switchList.setVisibility(visible.isEmpty() || hidden.isEmpty() ? View.GONE : View.VISIBLE);
         switchList.setText(removed ? "返回" : "已移除");
         list.removeAllViews();
         for (CompanionProfiles.Profile p : removed ? hidden : visible) {
             if (list.getChildCount() > 0) style.divider(list);
             int index = list.getChildCount();
-            list.addView(row(activity, style, p, false, () -> {
+            list.addView(row(activity, style, p, () -> {
                 if (chosen.remove(p.id) == null) {
                     if (removed) {
                         chosen.clear();
@@ -216,7 +240,7 @@ final class CompanionManager {
     private void editAlias() {
         CompanionProfiles.Profile one = single();
         if (one == null) return;
-        EditText field = new EditText(activity);
+        EditText field = FormInput.textField(activity);
         style.boxedInput(field);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);

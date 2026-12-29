@@ -38,7 +38,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,7 +51,7 @@ final class LedgerStyle {
     static final int CARD_RADIUS = 24, CONTROL_RADIUS = 16, SHEET_RADIUS = 28, PILL_RADIUS = 64;
     static final int FORM_MAX_WIDTH = 560, PAGE_MAX_WIDTH = 600;
     static final int PAGE_TITLE = 24, SECTION_TITLE = 18, LABEL = 14, BODY = 15, CAPTION = 13;
-    static final int TRIP_TITLE = 28, ENTRY_LABEL = 15, ENTRY_AMOUNT = 52;
+    static final int TRIP_TITLE = 28;
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     enum Action { PRIMARY, OUTLINE, QUIET, DANGER, TINT }
@@ -190,6 +190,37 @@ final class LedgerStyle {
         return new LedgerGlass(context, dp(radius), false);
     }
 
+    Drawable controlFace(int radiusDp) {
+        return new LedgerGlass(context, dp(radiusDp), true);
+    }
+
+    /** A raised glass control keeps its own hit mask and content insets. */
+    void raisedControl(View view, int radiusDp) {
+        int start = view.getPaddingStart(), end = view.getPaddingEnd();
+        int top = view.getPaddingTop(), bottom = view.getPaddingBottom();
+        view.setStateListAnimator(null);
+        view.setBackgroundTintList(null);
+        view.setBackground(ripple(controlFace(radiusDp), radiusDp));
+        view.setPaddingRelative(start, top, end, bottom);
+        lift(view, 4);
+    }
+
+    TextView memberAvatar(String name, int seatIndex, int sizeDp) {
+        String label = name == null ? "" : name.trim();
+        String initial = label.isEmpty() ? "·"
+                : new String(Character.toChars(Character.toUpperCase(label.codePointAt(0))));
+        TextView badge = text(initial, Math.min(15, Math.max(11, sizeDp * 45 / 100)), ink);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setIncludeFontPadding(false);
+        badge.setGravity(Gravity.CENTER);
+        badge.setWidth(dp(sizeDp));
+        badge.setHeight(dp(sizeDp));
+        int color = LedgerCharts.memberColor(context, seatIndex);
+        badge.setBackground(rounded((color & 0x00ffffff) | (night ? 0x3d000000 : 0x29000000), 0, PILL_RADIUS));
+        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return badge;
+    }
+
     void panel(View view, int radius) {
         panel(view, radius, false);
     }
@@ -302,7 +333,7 @@ final class LedgerStyle {
         if (sheet != null) background.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
         else background.setCornerRadius(radius);
         background.setStroke(hairline(), context.getColor(R.color.ledger_glass_edge));
-        background.setAlpha(night ? 219 : 222);
+        background.setAlpha(night ? 232 : 239);
         if (sheet != null) {
             // The sheet host includes the scrim. Its rounded surface moves with the panel.
             sheet.setBackground(background);
@@ -496,84 +527,92 @@ final class LedgerStyle {
         return row;
     }
 
-    /** Show a single equivalent only when every expense currency has a quote. */
-    void spendingSummary(LinearLayout parent, Map<String, BigInteger> originals, String base,
-                         CurrencyConversion conversion) {
-        if (originals.isEmpty()) return;
-        boolean single = originals.size() == 1;
-        Map<String, BigInteger> equivalents = conversion == null ? originals : conversion.convertColumn(originals);
-        boolean converted = !(single && originals.containsKey(base))
-                && equivalents.size() == 1 && equivalents.containsKey(base);
-        if (converted || single) {
-            String code = converted ? base : originals.keySet().iterator().next();
-            BigInteger value = converted ? equivalents.get(code) : originals.get(code);
-            TextView hero = totalAmount(value, code, true);
-            if (converted) {
-                SpannableStringBuilder label = new SpannableStringBuilder("折合\u00a0");
-                label.setSpan(new RelativeSizeSpan(.50f), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                label.setSpan(new android.text.style.ForegroundColorSpan(muted), 0, label.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                hero.setText(label.append(hero.getText()));
-            }
-            hero.setPadding(0, dp(4), 0, 0);
+    /**
+     * The large figure is either an exact equivalent or the page's original currency.
+     * The returned listener is shared by the review pager and the report selector.
+     */
+    Consumer<String> spendingSummary(LinearLayout parent, Map<String, BigInteger> originals, String base,
+                                     CurrencyConversion conversion, String selectedCode, int amountSp, Consumer<String> onSelect) {
+        if (originals.isEmpty()) return ignored -> {};
+        List<String> codes = new ArrayList<>(originals.keySet());
+        if (codes.remove("CNY")) codes.add(0, "CNY");
+        Map<String, BigInteger> totals = conversion == null ? originals : conversion.convertColumn(originals);
+        boolean converted = (codes.size() > 1 || !originals.containsKey(base))
+                && totals.size() == 1 && totals.containsKey(base);
+        TextView hero = totalAmount(converted ? totals.get(base) : originals.get(codes.get(0)),
+                converted ? base : codes.get(0), amountSp);
+        if (converted) {
+            SpannableStringBuilder label = new SpannableStringBuilder("折合\u00a0");
+            label.setSpan(new RelativeSizeSpan(.50f), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new android.text.style.ForegroundColorSpan(muted), 0, label.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            hero.setText(label.append(hero.getText()));
+        }
+        if (codes.size() == 1 && !converted) {
             parent.addView(hero, new LinearLayout.LayoutParams(-1, -2));
-            if (!converted) return;
+            return ignored -> {};
         }
 
-        // If quotes are missing, every original currency gets equal prominence.
-        List<String> codes = new ArrayList<>(new TreeMap<>(originals).keySet());
-        if (codes.remove("CNY")) codes.add(0, "CNY");
-        LinearLayout extra = codes.size() > 4 ? new LinearLayout(context) : null;
-        if (extra != null) {
-            extra.setOrientation(LinearLayout.VERTICAL);
-            extra.setVisibility(View.GONE);
+        List<String> labels = new ArrayList<>();
+        for (String code : codes) labels.add(displayAmount(originals.get(code), code));
+        TextView detail = text("", 14, title);
+        detail.setMinHeight(dp(44));
+        detail.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        detail.setIncludeFontPadding(false);
+        detail.setLineSpacing(dp(2), 1);
+        boolean stacked = converted && codes.size() <= 2;
+        if (!stacked) {
+            detail.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_ledger_down, 0);
+            detail.setCompoundDrawablePadding(dp(2));
+            detail.setTypeface(MEDIUM);
         }
-        for (int i = 0; i < codes.size(); i += 2) {
-            String firstCode = codes.get(i);
-            View row = totalAmount(originals.get(firstCode), firstCode, false);
-            if (i + 1 < codes.size()) {
-                String secondCode = codes.get(i + 1);
-                row = fittingRow(row, totalAmount(originals.get(secondCode), secondCode, false), Gravity.START);
-            }
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-            if (i == 0) rowParams.topMargin = dp(4);
-            (i >= 4 && extra != null ? extra : parent).addView(row, rowParams);
-        }
-        if (extra != null) {
-            parent.addView(extra, new LinearLayout.LayoutParams(-1, -2));
-            int hiddenCount = codes.size() - 4;
-            String collapsedLabel = "展开其余 " + hiddenCount + " 种货币 ▾";
-            String expandedLabel = "收起其余货币 ▴";
-            TextView toggle = text(collapsedLabel, 12, muted);
-            toggle.setTypeface(MEDIUM);
-            toggle.setIncludeFontPadding(false);
-            toggle.setGravity(Gravity.CENTER);
-            toggle.setMinHeight(dp(44));
-            toggle.setPadding(dp(12), dp(8), dp(12), dp(8));
-            toggle.setBackground(ripple(null, PILL_RADIUS));
-            toggle.setFocusable(true);
-            pressFeedback(toggle);
-            toggle.setOnClickListener(v -> {
+        if (codes.size() > 1) {
+            detail.setBackground(ripple(null, CONTROL_RADIUS));
+            detail.setFocusable(true);
+            pressFeedback(detail);
+            detail.setOnClickListener(v -> showChoices(v, labels, codes.indexOf(v.getTag()), index -> {
                 hapticTick(v);
-                boolean expand = extra.getVisibility() != View.VISIBLE;
-                extra.setVisibility(expand ? View.VISIBLE : View.GONE);
-                toggle.setText(expand ? expandedLabel : collapsedLabel);
-            });
-            LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(-2, -2);
-            toggleParams.gravity = Gravity.CENTER_HORIZONTAL;
-            toggleParams.topMargin = dp(4);
-            parent.addView(toggle, toggleParams);
+                onSelect.accept(codes.get(index));
+            }));
         }
+        Consumer<String> select = code -> {
+            int index = codes.indexOf(code);
+            if (index < 0) return;
+            detail.setTag(code);
+            if (!converted) {
+                hero.setText(styledMoney(labels.get(index).replace(' ', '\u00a0'), .86f, .56f));
+                detail.setText("原币明细");
+            } else if (stacked) {
+                SpannableStringBuilder column = new SpannableStringBuilder();
+                for (int i = 0; i < labels.size(); i++) {
+                    if (i > 0) column.append('\n');
+                    int start = column.length();
+                    column.append(styledMoney(labels.get(i).replace(' ', '\u00a0'), .96f, .84f));
+                    column.setSpan(i == index ? new StyleSpan(Typeface.BOLD)
+                                    : new android.text.style.ForegroundColorSpan(muted),
+                            start, column.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                detail.setText(column);
+            } else {
+                detail.setText(styledMoney(labels.get(index).replace(' ', '\u00a0'), .94f, .83f));
+            }
+            detail.setContentDescription(codes.size() > 1
+                    ? "查看原币明细，当前 " + labels.get(index) : labels.get(index));
+        };
+        select.accept(codes.contains(selectedCode) ? selectedCode : codes.get(0));
+        parent.addView(fittingRow(hero, detail), new LinearLayout.LayoutParams(-1, -2));
+        return select;
     }
 
-    private TextView totalAmount(BigInteger minor, String code, boolean first) {
-        String amount = Money.format(minor, code).replaceAll("(?<=\\d)(?=(?:\\d{3})+(?:\\.| ))", ",");
-        TextView value = text(styledMoney(amount.replace(' ', '\u00a0'), first ? .86f : .9f, first ? .56f : .80f),
-                first ? 28 : BODY, title);
-        value.setFontFeatureSettings("tnum");
-        value.setTypeface(first ? Typeface.DEFAULT_BOLD : MEDIUM);
+    private static String displayAmount(BigInteger minor, String code) {
+        return Money.format(minor, code).replaceAll("(?<=\\d)(?=(?:\\d{3})+(?:\\.| ))", ",");
+    }
+
+    private TextView totalAmount(BigInteger minor, String code, int amountSp) {
+        TextView value = text(styledMoney(displayAmount(minor, code).replace(' ', '\u00a0'), .86f, .56f),
+                amountSp, title);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
         value.setIncludeFontPadding(false);
-        if (!first) value.setPadding(0, dp(3), 0, dp(3));
         return value;
     }
 
@@ -581,8 +620,11 @@ final class LedgerStyle {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBaselineAligned(false);
-        boolean compact = context.getResources().getConfiguration().screenHeightDp < 700;
-        row.setPadding(0, dp(compact ? 6 : 10), 0, dp(compact ? 8 : 12));
+        int height = context.getResources().getConfiguration().screenHeightDp;
+        boolean compact = height < 700;
+        // The page already includes the status bar inset. Give all three main titles the same air above.
+        int top = height < 480 ? 10 : compact ? PAGE_INSET : PAGE_INSET + CONTROL_GAP;
+        row.setPadding(0, dp(top), 0, dp(compact ? 8 : 12));
         TextView heading = heading(name, compact ? 24 : TRIP_TITLE);
         heading.setIncludeFontPadding(false);
         heading.setMinHeight(dp(48));
@@ -636,17 +678,26 @@ final class LedgerStyle {
     }
 
     void alertActions(AlertDialog dialog, Action positive) {
-        glassWindow(dialog.getWindow(), null);
+        Window window = dialog.getWindow();
+        glassWindow(window, null);
         Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (confirm != null) {
-            styleAction(confirm, positive);
-            if (positive == Action.DANGER) {
-                confirm.setTextColor(Color.WHITE);
-                confirm.setBackground(ripple(rounded(danger, 0, PILL_RADIUS), PILL_RADIUS));
-            }
+        if (confirm != null) styleAction(confirm, positive);
+        if (cancel != null) styleAction(cancel, positive == Action.DANGER ? Action.OUTLINE : Action.QUIET);
+        if (positive != Action.DANGER || confirm == null) return;
+        confirm.setTextColor(Color.WHITE);
+        confirm.setBackground(ripple(rounded(danger, 0, PILL_RADIUS), PILL_RADIUS));
+        confirm.setMinWidth(dp(86));
+        if (cancel != null) cancel.setMinWidth(dp(76));
+        // The platform button bar can have a fixed height. Pad the window, never the buttons' bounds.
+        View decor = window.getDecorView();
+        decor.setPaddingRelative(dp(6), dp(5), dp(6), dp(14));
+        if (confirm.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams margin = (ViewGroup.MarginLayoutParams) confirm.getLayoutParams();
+            margin.setMarginStart(dp(8));
+            margin.setMarginEnd(dp(8));
+            confirm.setLayoutParams(margin);
         }
-        if (cancel != null) styleAction(cancel, Action.QUIET);
     }
 
     void noteRow(View row) {
@@ -692,7 +743,7 @@ final class LedgerStyle {
         return row;
     }
 
-    LinearLayout option(CharSequence label, String mark, boolean current, boolean dropdown, boolean alignEnd) {
+    private LinearLayout option(CharSequence label, boolean marked, boolean current, boolean dropdown, boolean alignEnd) {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(COMPACT_HEIGHT));
@@ -705,13 +756,20 @@ final class LedgerStyle {
         if (current) name.setTypeface(MEDIUM);
         if (alignEnd) name.setGravity(Gravity.END);
         LinearLayout.LayoutParams width = new LinearLayout.LayoutParams(0, -2, 1);
-        if (!mark.isEmpty()) width.setMarginEnd(dp(ITEM_GAP));
+        if (marked) width.setMarginEnd(dp(ITEM_GAP));
         row.addView(name, width);
-        if (!mark.isEmpty()) {
-            TextView indicator = text(mark, BODY, current ? primary : muted);
-            indicator.setGravity(Gravity.CENTER);
+        if (marked) {
+            View indicator;
+            if (dropdown) indicator = text("✓", BODY, primary);
+            else {
+                ImageView arrow = new ImageView(context);
+                arrow.setImageResource(R.drawable.ic_ledger_down);
+                arrow.setColorFilter(ink);
+                arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                indicator = arrow;
+            }
             indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            row.addView(indicator, new LinearLayout.LayoutParams(-2, -2));
+            row.addView(indicator, new LinearLayout.LayoutParams(dp(18), dropdown ? -2 : dp(18)));
         }
         if (dropdown) row.setBackground(ripple(current ? rounded(selected, 0, CONTROL_RADIUS) : null, CONTROL_RADIUS));
         return row;
@@ -737,14 +795,14 @@ final class LedgerStyle {
         return new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, choices) {
             @Override public View getView(int position, View convert, ViewGroup parent) {
                 if (spinner == null) return getDropDownView(position, convert, parent);
-                return option(getItem(position), showArrow ? "⌄" : "", false, false, alignEnd);
+                return option(getItem(position), showArrow, false, false, alignEnd);
             }
 
             @Override public View getDropDownView(int position, View convert, ViewGroup parent) {
                 if (spinner != null && parent instanceof android.widget.ListView) LedgerBlur.popup(parent, spinner);
                 int current = spinner == null ? selected : spinner.getSelectedItemPosition();
                 boolean checked = position == current;
-                return option(getItem(position), checked ? "✓" : "", checked, true, false);
+                return option(getItem(position), checked, checked, true, false);
             }
         };
     }

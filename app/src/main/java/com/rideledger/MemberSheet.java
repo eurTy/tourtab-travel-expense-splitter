@@ -4,7 +4,11 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -12,6 +16,7 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -58,16 +63,56 @@ abstract class MemberSheet {
         return view;
     }
 
+    /** Reuse the native range, keyboard and accessibility behaviour for both team sliders. */
+    static void styleSlider(SeekBar bar, LedgerStyle style, boolean timeline) {
+        GradientDrawable rest = style.rounded(style.divider, 0, 4);
+        GradientDrawable filled = style.rounded(style.primary, 0, 4);
+        LayerDrawable track = new LayerDrawable(new Drawable[]{
+                rest, new ClipDrawable(filled, Gravity.START, ClipDrawable.HORIZONTAL)});
+        track.setId(0, android.R.id.background);
+        track.setId(1, android.R.id.progress);
+        for (int i = 0; i < 2; i++) {
+            track.setLayerHeight(i, style.dp(timeline ? 4 : 6));
+            track.setLayerGravity(i, Gravity.FILL_HORIZONTAL | Gravity.CENTER_VERTICAL);
+        }
+        bar.setProgressTintList(null);
+        bar.setProgressBackgroundTintList(null);
+        bar.setProgressDrawable(track);
+        bar.setSplitTrack(false);
+        bar.setThumbTintList(null);
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(style.primary);
+        int diameter = style.dp(timeline ? 24 : 25);
+        thumb.setSize(diameter, diameter);
+        if (timeline) thumb.setStroke(style.dp(3), style.surface);
+        bar.setThumb(thumb);
+        bar.setThumbOffset(diameter / 2);
+        bar.setTickMark(null);
+        if (timeline && bar.getMax() <= 16) {
+            GradientDrawable stop = new GradientDrawable();
+            stop.setShape(GradientDrawable.OVAL);
+            int size = style.dp(bar.getMax() <= 9 ? 10 : 7);
+            stop.setSize(size, size);
+            stop.setColor(style.muted);
+            bar.setTickMarkTintList(null);
+            bar.setTickMark(stop);
+        }
+        int inset = style.dp(timeline ? 26 : 14);
+        bar.setPadding(inset, 0, inset, 0);
+        bar.setMinimumHeight(style.dp(48));
+    }
+
     void show() {
         LinearLayout panel = column();
-        panel.setPadding(dp(18), dp(12), dp(18), dp(16));
+        panel.setPadding(dp(19), dp(12), dp(19), dp(18));
         View handle = new View(host);
         handle.setBackground(style.rounded(style.divider, Color.TRANSPARENT, 2));
         LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(36), dp(4));
         grip.gravity = Gravity.CENTER_HORIZONTAL;
         panel.addView(handle, grip);
-        TextView header = style.heading("管理席位", 19);
-        header.setPadding(0, dp(14), 0, dp(14));
+        TextView header = style.heading("管理席位", 22);
+        header.setPadding(0, dp(15), 0, dp(15));
         header.setIncludeFontPadding(false);
         panel.addView(header);
 
@@ -99,8 +144,8 @@ abstract class MemberSheet {
             tab.setPadding(dp(12), dp(6), dp(12), dp(6));
             tab.setSingleLine();
             tab.setEllipsize(TextUtils.TruncateAt.END);
-            tab.setMinimumHeight(dp(46));
-            int available = Math.min(dp(LedgerStyle.FORM_MAX_WIDTH), style.windowWidth()) - dp(42);
+            tab.setMinimumHeight(dp(44));
+            int available = Math.min(dp(LedgerStyle.FORM_MAX_WIDTH), style.windowWidth()) - dp(44);
             tab.setMinimumWidth(Math.max(dp(64), available / labels.length));
             tab.setMaxWidth(Math.max(dp(104), available - dp(70)));
             tab.setTypeface(LedgerStyle.MEDIUM);
@@ -116,9 +161,11 @@ abstract class MemberSheet {
         body.addView(content, new LinearLayout.LayoutParams(-1, -2));
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setBaselineAligned(false);
-        footer.setPadding(0, dp(16), 0, 0);
+        footer.setPadding(0, dp(24), 0, 0);
         Button done = style.button("完成", LedgerStyle.Action.PRIMARY, dialog::dismiss);
-        footer.addView(done, new LinearLayout.LayoutParams(0, -2, 2));
+        done.setTextSize(16);
+        done.setMinHeight(dp(51));
+        footer.addView(done, new LinearLayout.LayoutParams(0, -2, 2.2f));
         panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
         select(initial);
         SheetViewport.show(dialog, style, panel, done);
@@ -149,17 +196,17 @@ abstract class MemberSheet {
             TextView tab = (TextView) names.getChildAt(i);
             tab.setSelected(i == slot);
             tab.setTextColor(i == slot ? style.primary : style.muted);
+            tab.setTypeface(i == slot ? Typeface.DEFAULT_BOLD : LedgerStyle.MEDIUM);
         }
         content.removeAllViews();
         LinearLayout group = column();
-        group.setBackground(style.rounded(style.nested, style.stroke, 18));
-        group.setPadding(dp(4), dp(3), dp(4), dp(3));
+        group.setBackground(style.rounded(style.nested, 0, 17));
         LinearLayout.LayoutParams block = new LinearLayout.LayoutParams(-1, -2);
         block.topMargin = dp(14);
         content.addView(group, block);
 
         LinearLayout start = row("分摊起点", R.drawable.ic_ledger_calendar);
-        String from = "全部记录";
+        String from = "全部历史";
         if (rule != null && !"all_history".equals(rule.mode))
             from = DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.ROOT)
                     .format(Instant.ofEpochMilli(rule.effectiveAt).atZone(ZoneId.systemDefault()));
@@ -175,8 +222,8 @@ abstract class MemberSheet {
         });
         group.addView(start);
         LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, style.hairline());
-        line.setMarginStart(dp(46));
-        line.setMarginEnd(dp(12));
+        line.setMarginStart(dp(15));
+        line.setMarginEnd(dp(15));
         View divider = new View(host);
         divider.setBackgroundColor(style.divider);
         group.addView(divider, line);
@@ -186,19 +233,19 @@ abstract class MemberSheet {
         toggle.setShowText(false);
         toggle.setSplitTrack(false);
         GradientDrawable track = style.rounded(style.primary, 0, 16);
-        track.setSize(dp(48), dp(28));
+        track.setSize(dp(51), dp(29));
         toggle.setTrackDrawable(track);
         int[][] states = {{android.R.attr.state_checked}, {}};
         ColorStateList trackColors = new ColorStateList(states, new int[]{style.primary, style.muted});
-        GradientDrawable thumb = style.rounded(style.onPrimary, 0, 14);
-        thumb.setSize(dp(28), dp(28));
+        GradientDrawable thumb = style.rounded(style.onPrimary, 0, 15);
+        thumb.setSize(dp(29), dp(29));
         thumb.setColor(new ColorStateList(states, new int[]{style.onPrimary, style.page}));
         thumb.setStroke(dp(3), trackColors);
         toggle.setThumbTintList(null);
         toggle.setThumbDrawable(thumb);
         toggle.setChecked(rule == null || !rule.paused());
         toggle.setContentDescription(labels[slot] + "，参与平摊");
-        toggle.setSwitchMinWidth(dp(48));
+        toggle.setSwitchMinWidth(dp(51));
         toggle.setMinimumHeight(dp(48));
         toggle.setTrackTintList(trackColors);
         share.addView(toggle);
@@ -222,15 +269,18 @@ abstract class MemberSheet {
         boolean occupied = trip.seatNames.containsKey(member);
         if (!member.equals(trip.localPerson) && (occupied || store.reservedSeatName(trip, slot).isEmpty()
                 || store.teamSeatCount(trip.id) == 1)) {
-            Button action = style.button(occupied ? "释放席位" : "删除空位", LedgerStyle.Action.QUIET, () -> {
+            Button action = style.button(occupied ? "释放席位" : "删除空位", LedgerStyle.Action.OUTLINE, () -> {
                 dialog.dismiss();
                 try { release(current(), slot, labels[slot], occupied); } catch (Exception error) { failed(error); }
             });
-            action.setTextSize(LedgerStyle.LABEL);
-            action.setTextColor(style.muted);
+            action.setTextSize(LedgerStyle.BODY);
+            action.setMinHeight(dp(51));
             action.setPadding(dp(4), dp(8), dp(4), dp(8));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-            lp.setMarginEnd(dp(10));
+            int needed = LedgerStyle.textWidth(action) + dp(8);
+            int available = Math.min(dp(LedgerStyle.FORM_MAX_WIDTH), style.windowWidth()) - dp(49);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Math.min(available / 2, Math.max(needed, Math.round(available / 3.2f))), -2);
+            lp.setMarginEnd(dp(11));
             footer.addView(action, 0, lp);
         }
         if (animate) LedgerStyle.appear(content);
@@ -247,11 +297,11 @@ abstract class MemberSheet {
         LinearLayout row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(style.ripple(null, 14));
-        row.setMinimumHeight(dp(56));
-        row.setPadding(dp(12), dp(4), dp(12), dp(4));
-        row.addView(image(drawable, style.primary), dp(21), dp(21));
-        TextView label = style.text(text, LedgerStyle.BODY, style.ink);
-        label.setPaddingRelative(dp(12), 0, 0, 0);
+        row.setMinimumHeight(dp(59));
+        row.setPadding(dp(15), dp(4), dp(15), dp(4));
+        row.addView(image(drawable, style.primary), dp(22), dp(22));
+        TextView label = style.text(text, 16, style.ink);
+        label.setPaddingRelative(dp(10), 0, 0, 0);
         row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         return row;
     }

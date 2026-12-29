@@ -37,7 +37,7 @@ import java.util.function.Consumer;
 final class ReceiptUi {
     private static final int OLD_CAMERA = 81, OLD_GALLERY = 82, CAMERA_PERMISSION = 83;
     private static final int FIRST_PICK_REQUEST = 0x4000, LAST_PICK_REQUEST = 0x4fff;
-    private static final int CAMERA_BUTTON_RADIUS = LedgerStyle.CONTROL_RADIUS;
+    private static final int CAMERA_BUTTON_RADIUS = LedgerStyle.PILL_RADIUS;
 
     /** Retained with the form so an import can finish after recreation. */
     static final class Selection {

@@ -42,7 +42,7 @@ final class NoteInput {
             chip.setGravity(Gravity.CENTER);
             chip.setIncludeFontPadding(false);
             chip.setSingleLine(true);
-            chip.setMinHeight(dp(LedgerStyle.CONTROL_HEIGHT));
+            chip.setMinHeight(dp(44));
             chip.setMinWidth(dp(44));
             chip.setCompoundDrawablesRelativeWithIntrinsicBounds(choice.iconRes, 0, 0, 0);
             chip.setCompoundDrawablePadding(dp(5));
@@ -52,8 +52,8 @@ final class NoteInput {
             selected.setStroke(Math.max(dp(1), Math.round(1.5f * field.getResources().getDisplayMetrics().density)), style.ink);
             android.graphics.drawable.StateListDrawable faces = new android.graphics.drawable.StateListDrawable();
             faces.addState(new int[]{android.R.attr.state_selected}, selected);
-            faces.addState(new int[0], style.rounded(style.soft, style.stroke, LedgerStyle.PILL_RADIUS));
-            chip.setBackground(style.compactPill(faces));
+            faces.addState(new int[0], style.rounded(style.soft, 0, LedgerStyle.PILL_RADIUS));
+            chip.setBackground(style.ripple(faces, LedgerStyle.PILL_RADIUS));
             chip.setPadding(dp(11), dp(4), dp(11), dp(4));
             chip.setFocusable(true);
             LedgerStyle.pressFeedback(chip);
@@ -103,23 +103,38 @@ final class NoteInput {
 
     void fitCategoryChips(int width) {
         int count = categoryChips.getChildCount();
-        if (count == 0) return;
+        if (count == 0 || width <= 0) return;
+        // Measure the bold selection too. Switching category must not move the last chip.
+        android.text.TextPaint measure = new android.text.TextPaint(((TextView) categoryChips.getChildAt(0)).getPaint());
+        measure.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        int label = 0;
+        for (ExpenseCategory choice : ExpenseCategory.SHORTCUTS)
+            label = Math.max(label, (int) Math.ceil(measure.measureText(choice.label)));
+        int gap = dp(width < dp(300) ? 4 : 6);
+        int slot = Math.max(dp(44), (width - (count - 1) * gap) / count);
+        int iconGap = dp(slot < dp(68) ? 3 : 4);
+        int size = Math.min(dp(width < dp(310) ? 18 : 20), slot - label - iconGap - dp(9));
+        boolean vertical = size < dp(16);
+        if (vertical) size = dp(18);
+        // Only the system's largest text settings can exceed a whole slot, even when stacked.
+        int chipWidth = Math.max(slot, label + dp(8));
+        int side = Math.max(0, (chipWidth - label - size - iconGap) / 2);
         for (int i = 0; i < count; i++) {
             TextView chip = (TextView) categoryChips.getChildAt(i);
-            width -= LedgerStyle.textWidth(chip) - chip.getPaddingLeft() - chip.getPaddingRight();
-        }
-        // Tighten gaps first on narrow screens. Large accessibility text can still scroll.
-        int gap = width >= 2 * count * dp(8) + (count - 1) * dp(8) ? dp(8) : dp(4);
-        int side = Math.max(dp(6), Math.min(dp(14), (width - (count - 1) * gap) / (2 * count)));
-        for (int i = 0; i < count; i++) {
-            View chip = categoryChips.getChildAt(i);
+            android.graphics.drawable.Drawable[] drawables = chip.getCompoundDrawablesRelative();
+            android.graphics.drawable.Drawable icon = drawables[0] != null ? drawables[0] : drawables[1];
+            icon.setBounds(0, 0, size, size);
+            chip.setCompoundDrawablesRelative(vertical ? null : icon, vertical ? icon : null, null, null);
+            chip.setCompoundDrawablePadding(vertical ? dp(2) : iconGap);
             LayoutParams params = (LayoutParams) chip.getLayoutParams();
             int margin = i + 1 < count ? gap : 0;
-            if (params.getMarginEnd() != margin) {
+            if (params.width != chipWidth || params.getMarginEnd() != margin) {
+                params.width = chipWidth;
                 params.setMarginEnd(margin);
                 chip.setLayoutParams(params);
             }
-            chip.setPadding(side, dp(4), side, dp(4));
+            chip.setPaddingRelative(vertical ? 0 : side, dp(4), 0, dp(4));
+            chip.setGravity((vertical ? Gravity.CENTER_HORIZONTAL : Gravity.START) | Gravity.CENTER_VERTICAL);
         }
     }
 
@@ -127,7 +142,7 @@ final class NoteInput {
         LinearLayout row = (LinearLayout) field.getParent();
         calendar = style.icon(R.drawable.ic_ledger_calendar, "消费时间", this::openTime);
         calendar.setMaxLines(2);
-        int textSize = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12,
+        int textSize = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13,
                 field.getResources().getDisplayMetrics()));
         calendar.setAutoSizeTextTypeUniformWithConfiguration(Math.min(style.dp(9), textSize - 1),
                 textSize, 1, TypedValue.COMPLEX_UNIT_PX);
@@ -171,6 +186,16 @@ final class NoteInput {
 
     long consumptionAt() { return consumptionAt; }
     String consumptionZone() { return consumptionZone; }
+
+    void fitAccessories(View camera, boolean compact) {
+        int size = dp(compact ? 44 : 48);
+        for (View button : new View[]{calendar, camera}) {
+            LayoutParams params = (LayoutParams) button.getLayoutParams();
+            if (params.width == size && params.height == size) continue;
+            params.width = params.height = size;
+            button.setLayoutParams(params);
+        }
+    }
 
     private void setConsumptionTime(long when, String zone) {
         consumptionAt = when;
