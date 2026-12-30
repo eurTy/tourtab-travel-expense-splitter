@@ -46,6 +46,8 @@ public final class TeamSetupActivity extends LedgerActivity {
     static final String MODE = "mode", TRIP = "trip";
     static final String CREATE = "create", JOIN = "join", INVITE = "invite";
     private static final int SCAN = 1, IMAGE = 2, CAMERA_PERMISSION = 3;
+    private static final String GROWTH_RULE =
+            "新成员从加入时平摊，可在「管理席位」调整起点。";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     // Transport callbacks refresh membership immediately. Only user-visible deadlines
@@ -62,6 +64,8 @@ public final class TeamSetupActivity extends LedgerActivity {
     private boolean started;
     private LinearLayout content, body, footer, identity, invitationPanel, tokenPanel;
     private String displayedInvite;
+    private boolean displayedCanGrow;
+    private long growthExpiresAt;
     private TextView status, count, roster, history, nameConflict, joinHelp;
     private EditText title, name, manual;
     private Button tokenToggle, readToken;
@@ -205,6 +209,7 @@ public final class TeamSetupActivity extends LedgerActivity {
         tokenPanel = null;
         preview = null;
         displayedInvite = null;
+        growthExpiresAt = 0;
         count = roster = history = nameConflict = joinHelp = null;
         ready = retry = changeName = otherTrip = null;
         LedgerStore.Trip current = trip();
@@ -295,11 +300,9 @@ public final class TeamSetupActivity extends LedgerActivity {
         status = text(body, "", LedgerStyle.LABEL, style.muted);
         roster = text(body, "", LedgerStyle.BODY, style.ink);
         roster.setLineSpacing(dp(LedgerStyle.ITEM_GAP), 1f);
-        if (current.people() > 1) {
-            invitationPanel = new LinearLayout(this);
-            invitationPanel.setOrientation(LinearLayout.VERTICAL);
-            body.addView(invitationPanel, new LinearLayout.LayoutParams(-1, -2));
-        }
+        invitationPanel = new LinearLayout(this);
+        invitationPanel.setOrientation(LinearLayout.VERTICAL);
+        body.addView(invitationPanel, new LinearLayout.LayoutParams(-1, -2));
         ready = button(body, "开始记账", LedgerStyle.Action.PRIMARY, () -> { selectResult(); finish(); });
         List<CompanionProfiles.Profile> peers = profiles.list(false);
         if (!peers.isEmpty()) {
@@ -323,21 +326,56 @@ public final class TeamSetupActivity extends LedgerActivity {
         }
     }
 
-    private void updateInvitation(LedgerStore.Trip current) {
+    private void changeGrowthInvite(boolean issue) {
+        try {
+            LedgerStore.Trip current = trip();
+            if (issue) store.growthInvite(current);
+            else store.cancelGrowthInvite(current);
+            displayedInvite = null;
+            refresh();
+        } catch (Exception error) { inline(error); }
+    }
+
+    private void updateInvitation(LedgerStore.Trip current, boolean complete) {
         if (invitationPanel == null) return;
-        String code;
-        try { code = current.people() > 1 ? creator.invite(current) : ""; }
-        catch (Exception error) {
+        final String code;
+        boolean canGrow;
+        try {
+            // Only an explicit tap may issue a code. Refreshing after expiry, enrollment
+            // or activity recreation must never authorize a second additional member.
+            canGrow = store.canGrow(current);
+            String pending = store.pendingGrowthInvite(current);
+            growthExpiresAt = pending.isEmpty() ? 0 : store.growthExpiresAt(current);
+            if (growthExpiresAt > 0) code = pending;
+            else code = complete && current.team.openSeats ? "" : creator.invite(current);
+        } catch (Exception error) {
             if (textInviteDialog != null) textInviteDialog.dismiss();
             displayedInvite = null;
+            growthExpiresAt = 0;
             invitationPanel.removeAllViews();
             text(invitationPanel, "邀请生成失败，请核对旅行信息", LedgerStyle.LABEL, style.warning);
             return;
         }
-        if (code.equals(displayedInvite)) return;
+        // Filling the last ordinary vacancy may leave the same replacement QR in
+        // place, but it also makes the add-member action available.
+        if (!code.isEmpty() && code.equals(displayedInvite) && canGrow == displayedCanGrow) return;
         if (textInviteDialog != null) textInviteDialog.dismiss();
         displayedInvite = code;
+        displayedCanGrow = canGrow;
         invitationPanel.removeAllViews();
+        if (growthExpiresAt > 0) {
+            text(invitationPanel, GROWTH_RULE, LedgerStyle.LABEL, style.muted);
+            if (!TeamBle.hasPermissions(this))
+                text(invitationPanel, "请连接同一 Wi-Fi 或热点。", LedgerStyle.LABEL, style.muted);
+        } else if (canGrow) {
+            button(invitationPanel, "新增成员", LedgerStyle.Action.OUTLINE, () -> changeGrowthInvite(true));
+            text(invitationPanel, "扩员需全员使用支持此功能的版本。", LedgerStyle.LABEL, style.muted);
+            if (!complete)
+                text(invitationPanel, "下方是换机邀请，仅限原成员用原名接管。", LedgerStyle.LABEL, style.muted);
+        } else if (complete && code.isEmpty() && current.people() == Team.MAX_DEVICES) {
+            text(invitationPanel, "小队最多 " + Team.MAX_DEVICES + " 人。换机请先在「管理席位」中释放席位。",
+                    LedgerStyle.LABEL, style.muted);
+        }
         if (code.isEmpty()) return;
         int limit = dp(248);
         ImageView qr = new ImageView(this) {
@@ -366,18 +404,27 @@ public final class TeamSetupActivity extends LedgerActivity {
                 }
             }
         };
-        qr.setContentDescription("小队邀请二维码");
+        qr.setContentDescription(growthExpiresAt > 0 ? "新增一名成员的邀请二维码" : "小队邀请二维码");
         qr.setScaleType(ImageView.ScaleType.CENTER);
         LinearLayout.LayoutParams codeSize = new LinearLayout.LayoutParams(-1, -2);
         codeSize.topMargin = codeSize.bottomMargin = dp(LedgerStyle.CONTROL_GAP);
         invitationPanel.addView(qr, codeSize);
         button(invitationPanel, "复制令牌", LedgerStyle.Action.OUTLINE, () -> showTextInvite(current));
+        if (growthExpiresAt > 0)
+            button(invitationPanel, "取消邀请", LedgerStyle.Action.QUIET, () -> changeGrowthInvite(false));
     }
 
     private void showTextInvite(LedgerStore.Trip current) {
         String code;
-        try { code = creator.invite(current); }
-        catch (Exception error) { inline(error); return; }
+        try {
+            code = growthExpiresAt > 0 ? store.pendingGrowthInvite(current) : creator.invite(current);
+            if (!code.equals(displayedInvite)) {
+                displayedInvite = null;
+                refresh();
+                LedgerStyle.notice(this, "邀请已变更，请重新查看");
+                return;
+            }
+        } catch (Exception error) { inline(error); return; }
 
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         boolean copied = false;
@@ -512,7 +559,8 @@ public final class TeamSetupActivity extends LedgerActivity {
             seat = null;
             if (preview.team.openSeats) {
                 addSelfName(details, preview);
-                addReservedNames(details, preview);
+                if (preview.growthRequested()) text(details, GROWTH_RULE, LedgerStyle.LABEL, style.muted);
+                else addReservedNames(details, preview);
                 if (draft != null) name.setText(draft);
                 clearStatusOnEdit(name);
             } else {
@@ -539,7 +587,8 @@ public final class TeamSetupActivity extends LedgerActivity {
         LedgerStore.Trip local = store.getTrip(invite.id);
         boolean known = local != null && local.team != null && local.removed == invite.removed
                 && invite.team.fingerprint.equals(local.team.fingerprint) && invite.secret.equals(local.secret);
-        TextView total = style.text(invite.people() + " 人小队", LedgerStyle.LABEL, style.muted);
+        String size = invite.growthRequested() ? "加入后共 " + (invite.people() + 1) + " 席" : invite.people() + " 人小队";
+        TextView total = style.text(size, LedgerStyle.LABEL, style.muted);
         TextView heading = style.sectionHeading(invite.name);
         panel.addView(style.fittingRow(heading, total));
         int count = 0;
@@ -551,10 +600,11 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (person == null || person.isEmpty()) continue;
             if (count++ > 0) style.divider(panel);
             LinearLayout row = personRow(person, i);
-            row.addView(style.text("已加入", LedgerStyle.LABEL, style.muted));
+            // Growth codes omit replacement details. An existing seat may be reserved.
+            row.addView(style.text(invite.growthRequested() ? "已有席位" : "已加入", LedgerStyle.LABEL, style.muted));
             panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
-        if (count + invite.seatNames.size() == invite.people())
+        if (!invite.growthRequested() && count + invite.seatNames.size() == invite.people())
             total.setText(count + " / " + invite.people() + " 人");
     }
 
@@ -603,7 +653,9 @@ public final class TeamSetupActivity extends LedgerActivity {
     private void tripLabels(LinearLayout parent, LedgerStore.Trip current) {
         text(parent, current.name, LedgerStyle.SECTION_TITLE, style.title)
                 .setTypeface(LedgerStyle.MEDIUM);
-        text(parent, current.people() + " 人小队", LedgerStyle.LABEL, style.muted);
+        // Until the signed roster arrives the database may only know the original seats.
+        String detail = current.growthRequested() ? "新增成员" : current.people() == 1 ? "原名接管" : current.people() + " 人小队";
+        text(parent, detail, LedgerStyle.LABEL, style.muted);
     }
 
     private void refresh() {
@@ -628,18 +680,27 @@ public final class TeamSetupActivity extends LedgerActivity {
             if (!enrolled && transport.nearby != null && (expired || joinFailure != null)) transport.stop();
             updateText(status, joiner.status(current, joinFailure == null ? "" : joinFailure.getMessage(), now - startedAt));
             boolean full = !enrolled && joinFailure != null && joinFailure.reason == TeamProtocol.Admission.Reason.TEAM_FULL;
+            boolean stale = !enrolled && joinFailure != null && (joinFailure.reason == TeamProtocol.Admission.Reason.GROWTH_EXPIRED
+                    || joinFailure.reason == TeamProtocol.Admission.Reason.UPDATE_REQUIRED);
             boolean originalRequired = joinFailure != null &&
                     joinFailure.reason == TeamProtocol.Admission.Reason.ORIGINAL_NAME_REQUIRED;
             boolean nameUsed = !enrolled && changeName != null && joinFailure != null &&
                     (originalRequired || joinFailure.reason == TeamProtocol.Admission.Reason.NAME_IN_USE);
-            String help = full ? "换机或重装后，请队友释放席位，再用原名加入" :
-                    nameUsed && !originalRequired ? "如有空位，可更名后以新成员身份加入" : "";
+            String help = "";
+            if (full) {
+                if (current.team.openSeats && current.people() < Team.MAX_DEVICES)
+                    help = "新增成员请让队友在「邀请同伴」中生成新码。\n";
+                help += "换机或重装后，请队友释放席位，再用原名加入";
+            } else if (nameUsed && !originalRequired) {
+                help = current.growthRequested() ? "请换一个名称后重新加入" : "如有空位，可更名后以新成员身份加入";
+            }
             updateText(joinHelp, help);
             joinHelp.setVisibility(help.isEmpty() ? View.GONE : View.VISIBLE);
-            retry.setVisibility(!enrolled && !full && !nameUsed && (expired || joinFailure != null) ? View.VISIBLE : View.GONE);
+            retry.setVisibility(!enrolled && !full && !stale && !nameUsed && (expired || joinFailure != null) ? View.VISIBLE : View.GONE);
             if (changeName != null) changeName.setVisibility(nameUsed && invitation != null ? View.VISIBLE : View.GONE);
-            otherTrip.setText(nameUsed ? "重新加入" : "另选旅行");
-            otherTrip.setVisibility(full || nameUsed ? View.VISIBLE : View.GONE);
+            boolean rescan = nameUsed || stale || (!enrolled && !full && expired && current.growthRequested());
+            otherTrip.setText(rescan ? "重新加入" : "另选旅行");
+            otherTrip.setVisibility(full || rescan ? View.VISIBLE : View.GONE);
             if (enrolled && joinedAt == 0) joinedAt = now;
             boolean receiving = enrolled && !transport.initialHistoryReceived() && transport.receivingInitialHistory() &&
                     now - joinedAt < TeamJoiner.HISTORY_WAIT_MILLIS;
@@ -659,16 +720,28 @@ public final class TeamSetupActivity extends LedgerActivity {
         }
         try {
             List<String> members = creator.roster(current);
+            boolean complete = members.size() == current.people();
             String total = "已加入 " + members.size() + " / " + current.people() + " 人";
             String names = String.join("\n", members);
             // A teammate may release a seat while this screen is open. Refresh its original
             // name in the code on roster changes without polling or redrawing unchanged QR data.
-            if (!total.contentEquals(count.getText()) || !names.contentEquals(roster.getText()))
-                updateInvitation(current);
-            updateText(count, total);
+            if (displayedInvite == null || growthExpiresAt > 0 || !names.contentEquals(roster.getText())
+                    || !total.contentEquals(count.getText())) {
+                boolean expired = growthExpiresAt > 0 && growthExpiresAt <= System.currentTimeMillis();
+                updateInvitation(current, complete);
+                if (started && expired) LedgerStyle.notice(this, "邀请已过期，请重新生成");
+                // A solo ledger only needs a listener while it has a live invitation.
+                if (started && current.people() == 1) transport.select(current);
+            }
+            updateText(count, growthExpiresAt > 0 ? "已加入 " + members.size() + " 人" : total);
             updateText(roster, names);
-            boolean complete = members.size() == current.people();
-            ready.setVisibility(complete ? View.VISIBLE : View.GONE);
+            ready.setVisibility(complete && growthExpiresAt == 0 ? View.VISIBLE : View.GONE);
+            if (growthExpiresAt > 0) {
+                updateText(status, "限 1 人 · " + android.text.format.DateFormat.format("HH:mm:ss", growthExpiresAt)
+                        + " 前有效，请保持本页打开");
+                refreshAt(now + growthExpiresAt - System.currentTimeMillis());
+                return;
+            }
             updateText(status, complete ? "小队已就绪" : now - startedAt >= TeamJoiner.WAIT_MILLIS ?
                     "可分享二维码或令牌" : "等待队友登记");
             if (!complete && now - startedAt < TeamJoiner.WAIT_MILLIS)

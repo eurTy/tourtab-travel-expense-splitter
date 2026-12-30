@@ -74,6 +74,28 @@ final class TeamAllocation {
         db.delete("receipt_acks", "trip_id=? AND peer=?", args);
     }
 
+    // Run inside the roster transaction after retiring old grants and before
+    // inserting new ones. A concurrent grow can insert a member before an
+    // existing x member. Keep their signed grants, receipts and cursors intact.
+    static void reindex(SQLiteDatabase db, String trip, TeamRoster roster) throws JSONException {
+        Team team = roster.currentTeam();
+        if (team.joinedAt.isEmpty()) return;
+        int initial = team.original().size();
+        // Temporary negative indices avoid the UNIQUE(trip_id,seat) constraint.
+        db.execSQL("UPDATE team_seats SET seat=-1-seat WHERE trip_id=? AND seat>=?",
+                new Object[]{trip, initial});
+        for (int slot = initial; slot < team.size(); slot++) {
+            JSONObject grant = roster.grant(slot);
+            if (grant != null) db.execSQL("UPDATE team_seats SET seat=? WHERE trip_id=? AND device_id=?",
+                    new Object[]{slot, trip, grant.getString("device")});
+        }
+        for (JSONObject grant : roster.past.values()) {
+            int slot = team.index(grant.getString("member"));
+            if (slot >= initial) db.execSQL("UPDATE team_releases SET seat=? WHERE trip_id=? AND device_id=?",
+                    new Object[]{slot, trip, grant.getString("device")});
+        }
+    }
+
     static void verify(Team team, JSONObject snapshot) throws Exception {
         JSONObject expected = body(team, snapshot.getLong("revision"), snapshot.getJSONArray("grants"));
         String signature = snapshot.getString("signature");
@@ -83,7 +105,7 @@ final class TeamAllocation {
     }
 
     private static JSONObject body(Team team, long revision, JSONArray grants) throws JSONException {
-        if (revision <= 0 || grants.length() != team.size()) throw new IllegalArgumentException("小队席位版本无效");
+        if (revision <= 0 || grants.length() != team.original().size()) throw new IllegalArgumentException("小队席位版本无效");
         for (int i = 0; i < grants.length(); i++) {
             String hash = grants.getString(i);
             if ((i == 0 || !hash.isEmpty()) && !hash.matches("[0-9a-f]{64}"))
@@ -94,7 +116,18 @@ final class TeamAllocation {
     }
 
     static boolean permits(JSONObject snapshot, JSONObject grant) throws Exception {
-        return snapshot == null || snapshot.getJSONArray("grants").getString(grant.getInt("seat"))
-                .equals(PeerWire.hash(grant));
+        if (snapshot == null) return !grant.has("by");
+        JSONArray grants = snapshot.getJSONArray("grants");
+        String member = grant.optString("member");
+        int slot = grant.getInt("seat");
+        if (member.startsWith("x")) {
+            // A signed extension identifies the person by ID, never by an old index.
+            JSONObject joins = snapshot.optJSONObject("joinedAt");
+            if (joins == null || !joins.has(member)) return false;
+            slot = grants.length() - joins.length();
+            java.util.Iterator<String> ids = joins.keys();
+            while (ids.hasNext()) if (ids.next().compareTo(member) < 0) slot++;
+        }
+        return slot >= 0 && slot < grants.length() && grants.getString(slot).equals(PeerWire.hash(grant));
     }
 }

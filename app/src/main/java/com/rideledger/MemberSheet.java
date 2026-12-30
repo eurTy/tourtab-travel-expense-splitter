@@ -179,7 +179,8 @@ abstract class MemberSheet {
     private LedgerStore.Trip current() {
         LedgerStore.Trip latest = store.getTrip(trip.id);
         if (latest == null || latest.team == null || !trip.team.fingerprint.equals(latest.team.fingerprint)
-                || latest.removed != trip.removed || !latest.seatNames.equals(trip.seatNames) || !store.teamReady(latest))
+                || !latest.team.joinedAt.equals(trip.team.joinedAt) || latest.removed != trip.removed
+                || !latest.seatNames.equals(trip.seatNames) || !store.teamReady(latest))
             throw new IllegalStateException("成员已变更，请重新选择");
         return latest;
     }
@@ -267,8 +268,9 @@ abstract class MemberSheet {
         group.addView(share);
         if (footer.getChildCount() > 1) footer.removeViewAt(0);
         boolean occupied = trip.seatNames.containsKey(member);
-        if (!member.equals(trip.localPerson) && (occupied || store.reservedSeatName(trip, slot).isEmpty()
-                || store.teamSeatCount(trip.id) == 1)) {
+        boolean removable = !occupied && !trip.team.joinedAt.containsKey(member)
+                && (store.reservedSeatName(trip, slot).isEmpty() || store.teamSeatCount(trip.id) == 1);
+        if (!member.equals(trip.localPerson) && (occupied || removable)) {
             Button action = style.button(occupied ? "释放席位" : "删除空位", LedgerStyle.Action.OUTLINE, () -> {
                 dialog.dismiss();
                 try { release(current(), slot, labels[slot], occupied); } catch (Exception error) { failed(error); }

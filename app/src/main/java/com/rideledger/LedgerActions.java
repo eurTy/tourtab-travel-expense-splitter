@@ -2,7 +2,6 @@ package com.rideledger;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
@@ -45,6 +44,14 @@ final class LedgerActions {
         }
 
         long share(String member) { return shares.optLong(member, 0); }
+
+        boolean matches(LedgerStore.Trip trip, JSONObject previous) {
+            for (int i = 0; i < trip.people(); i++) {
+                String member = trip.member(i);
+                if (share(member) != previous.optLong(member, 0)) return false;
+            }
+            return true;
+        }
     }
 
     private final LedgerStore store;
@@ -168,13 +175,13 @@ final class LedgerActions {
                                           ExpensePayments payments, String note) throws Exception {
         code = Money.code(payments == null ? code : payments.requireMultiple().primaryCurrency());
         JSONObject data = new JSONObject();
-        // A non-organizer restore can make an existing member the first seat.
-        // Keep the original remainder order on subsequent edits in every currency.
+        // The saved order survives a change of organizer on restore. An offline
+        // edit can still have the old seat list when a new companion arrives.
         List<String> restoredOrder = null;
-        if (old != null && old.has("splitOrder")) {
-            List<String> seats = new ArrayList<>();
-            for (int i = 0; i < trip.people(); i++) seats.add(trip.member(i));
-            restoredOrder = LedgerTotals.splitOrder(old.optJSONArray("splitOrder"), seats);
+        if (personal || split != null) {
+            if (old != null && old.has("splitOrder")) data.put("splitOrder", old.get("splitOrder"));
+        } else if ((old != null && old.has("splitOrder")) || (trip.team != null && !trip.team.joinedAt.isEmpty())) {
+            restoredOrder = LedgerTotals.sharedOrder(trip, old == null ? null : old.optJSONArray("splitOrder"));
             data.put("splitOrder", new JSONArray(restoredOrder));
         }
         if (payments != null && payments.isMultiCurrency()) {
@@ -219,8 +226,13 @@ final class LedgerActions {
                 amount == old.optLong("amount") && code.equals(old.optString("currency")) &&
                 ExpensePayments.read(data).amounts().equals(ExpensePayments.read(old).amounts());
         JSONObject shares;
-        if (split != null) shares = split.shares;
-        else if (sameSplit) shares = old.getJSONObject("shares");
+        if (split != null) {
+            // The form adds zero fields for newcomers. A note-only edit must not
+            // create a competing financial revision on an offline teammate's bill.
+            JSONObject previous = sameSplit ? old.getJSONObject("shares") : null;
+            shares = previous != null && split.matches(trip, previous) ? previous : split.shares;
+        } else if (sameSplit && (personal || trip.team == null || trip.team.joinedAt.isEmpty()))
+            shares = old.getJSONObject("shares");
         else if (personal && payments != null) shares = payments.json();
         else if (!personal && restoredOrder != null) shares = LedgerTotals.evenShares(amount, restoredOrder);
         else shares = trip.shares(amount, payer, personal);

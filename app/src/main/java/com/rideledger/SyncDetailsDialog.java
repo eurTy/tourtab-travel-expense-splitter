@@ -117,9 +117,14 @@ final class SyncDetailsDialog {
     }
 
     void update(LedgerStore.Trip trip, List<SyncEngine.PeerDetail> peers, boolean searching, int pendingReceipts) {
+        update(trip, peers, searching, pendingReceipts, "");
+    }
+
+    void update(LedgerStore.Trip trip, List<SyncEngine.PeerDetail> peers, boolean searching, int pendingReceipts,
+                String membershipNotice) {
         if (!isShowing()) return;
         List<String> rows = new ArrayList<>();
-        String header = searching ? "正在查找队友…" : "";
+        String header = !membershipNotice.isEmpty() ? membershipNotice : searching ? "正在查找队友…" : "";
         if (peers.isEmpty() && header.isEmpty()) header = "暂无同步信息";
         rows.add(header);
         for (SyncEngine.PeerDetail peer : peers) {
@@ -131,7 +136,7 @@ final class SyncDetailsDialog {
         rendered = rows;
 
         body.removeAllViews();
-        if (!header.isEmpty()) addCaption(header);
+        if (!header.isEmpty()) addCaption(header, !membershipNotice.isEmpty());
         int self = trip.indexOf(trip.localPerson);
         for (int i = 0; i < peers.size(); i++) {
             SyncEngine.PeerDetail peer = peers.get(i);
@@ -206,9 +211,11 @@ final class SyncDetailsDialog {
         return "无连接";
     }
 
-    private void addCaption(String text) {
-        TextView caption = style.text(text, LedgerStyle.CAPTION, style.muted);
-        caption.setPadding(0, style.dp(LedgerStyle.CONTROL_GAP), 0, 0);
+    private void addCaption(String text, boolean warning) {
+        TextView caption = style.text(text, warning ? LedgerStyle.LABEL : LedgerStyle.CAPTION,
+                warning ? style.warning : style.muted);
+        if (warning) caption.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        caption.setPadding(0, style.dp(LedgerStyle.CONTROL_GAP), 0, warning ? style.dp(10) : 0);
         body.addView(caption, new LinearLayout.LayoutParams(-1, -2));
     }
 

@@ -23,7 +23,10 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
 
 /** The signed seat allocation is used only for first-time admission, never for ledger updates. */
 final class Team {
@@ -36,6 +39,10 @@ final class Team {
     final List<String> names;
     final String fingerprint;
     final boolean openSeats;
+    // The initial team is immutable. Only a verified roster can make these seats active.
+    final Map<String, Long> joinedAt;
+    private final Team original;
+    private final List<String> addedMembers;
 
     Team(String tripId, String issuer, String issuerKey, List<String> names) throws JSONException {
         this(tripId, issuer, issuerKey, names, false);
@@ -59,11 +66,57 @@ final class Team {
         this.issuerKey = issuerKey;
         this.names = Collections.unmodifiableList(normalized);
         this.openSeats = openSeats;
+        this.original = this;
+        this.joinedAt = Collections.emptyMap();
+        this.addedMembers = Collections.emptyList();
         try { fingerprint = PeerWire.hash(json()); }
         catch (Exception e) { throw new JSONException("无法验证小队资料"); }
     }
 
+    private Team(Team initial, Map<String, Long> joins, Map<String, String> displayNames) {
+        original = initial;
+        tripId = initial.tripId;
+        issuer = initial.issuer;
+        issuerKey = initial.issuerKey;
+        fingerprint = initial.fingerprint;
+        openSeats = initial.openSeats;
+        // Removed original slots keep their indices. There can be at most four newcomers
+        // alongside the remaining original member. Replay also checks the live count.
+        if (!openSeats || joins.size() >= MAX_DEVICES) throw new IllegalArgumentException("小队扩员资料无效");
+        Map<String, Long> ordered = new TreeMap<>();
+        for (Map.Entry<String, Long> join : joins.entrySet()) {
+            String id = join.getKey();
+            if (id == null || !id.startsWith("x") || !PeerIdentity.valid(id.substring(1)) ||
+                    !id.equals(id.toLowerCase(Locale.ROOT)) || join.getValue() == null || join.getValue() <= 0)
+                throw new IllegalArgumentException("小队扩员资料无效");
+            ordered.put(id, join.getValue());
+        }
+        joinedAt = Collections.unmodifiableMap(ordered);
+        addedMembers = Collections.unmodifiableList(new ArrayList<>(ordered.keySet()));
+        List<String> slots = new ArrayList<>(initial.names);
+        for (String id : addedMembers) slots.add(displayNames.getOrDefault(id, "席位 " + (slots.size() + 1)));
+        names = Collections.unmodifiableList(slots);
+    }
+
+    Team original() { return original; }
+
+    Team expanded(Map<String, Long> joins) {
+        return expanded(joins, Collections.emptyMap());
+    }
+
+    Team expanded(Map<String, Long> joins, Map<String, String> displayNames) {
+        return joins.isEmpty() ? original : new Team(original, joins, displayNames);
+    }
+
+    // A member retains this trip-scoped ID across later device replacement. Concurrent
+    // admissions on different phones must never assign the same positional mN identity.
+    String growthMember(String device) {
+        return "x" + UUID.nameUUIDFromBytes(("tourtab-member:" + fingerprint + ":" + device)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
     JSONObject json() throws JSONException {
+        if (original != this) return original.json();
         JSONObject result = new JSONObject().put("format", openSeats ? 2 : 1).put("tripId", tripId)
                 .put("issuer", issuer).put("issuerKey", issuerKey);
         return openSeats ? result.put("organizer", names.get(0)).put("capacity", size()) :
@@ -108,7 +161,10 @@ final class Team {
 
     int size() { return names.size(); }
     String discoveryScope() { return fingerprint.substring(0, 12); }
-    String member(int index) { return "m" + (index + 1); }
+    String member(int index) {
+        return addedMembers.isEmpty() || index < original.size()
+                ? "m" + (index + 1) : addedMembers.get(index - original.size());
+    }
     int index(String member) {
         for (int i = 0; i < size(); i++) if (member(i).equals(member)) return i;
         return -1;
@@ -142,7 +198,7 @@ final class Team {
     }
 
     private JSONObject grantBody(String device, String key, String member, int seat, String name) throws Exception {
-        if ((seat == 0) != issuer.equals(device) || (seat == 0) != issuerKey.equals(key))
+        if (seat >= original.size() || (seat == 0) != issuer.equals(device) || (seat == 0) != issuerKey.equals(key))
             throw new IllegalArgumentException("设备席位无效");
         return memberBody(device, key, member, seat, name);
     }

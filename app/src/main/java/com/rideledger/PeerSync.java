@@ -156,6 +156,8 @@ final class PeerSync {
     };
     void offer(PeerRoutePolicy.Endpoint endpoint) {
         onMain(epoch, () -> {
+            // A one-use growth request belongs only to the phone that displayed it.
+            if (team != null && !enrolled && team.growthRequested() && !inviterRoute.equals(endpoint.peerId)) return;
             if (engine != null) engine.offer(endpoint);
             if ((engine == null || !enrolled) && routes.offer(endpoint)) request(team != null);
         });
@@ -433,6 +435,8 @@ final class PeerSync {
     private void failed(PeerRoutePolicy.Channel channel, Exception error, int received) {
         if (team != null) {
             SyncLog.write(context, SyncLog.Event.valueOf(channel.name()), error);
+            if (enrolled && error instanceof TeamProtocol.Admission)
+                engine.membershipFailure((TeamProtocol.Admission) error);
             if (!enrolled && error instanceof TeamProtocol.Admission && admissionFailure == null) {
                 TeamProtocol.Admission denied = (TeamProtocol.Admission) error;
                 if (!unavailableRegistrar(denied)) {

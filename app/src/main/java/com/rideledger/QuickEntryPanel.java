@@ -130,18 +130,20 @@ final class QuickEntryPanel extends LinearLayout {
         defaultPersonal = "personal".equals(uiPrefs.getString("mode:" + trip.id, "shared"));
         personal = state == null ? defaultPersonal : state.getBoolean("personal");
         if (state != null && state.getStringArray("shares") != null) {
-            try { custom = LedgerActions.customSplit(trip, state.getString("shareCurrency"), state.getStringArray("shares")); }
+            try { custom = LedgerActions.customSplit(trip, state.getString("shareCurrency"),
+                    draftValues(state, "shares", "0")); }
             catch (Exception invalid) { showError.accept(invalid); }
         }
         if (state != null && state.getStringArray("payments") != null) {
             try {
                 paymentCurrency = Money.code(state.getString("paymentCurrency"));
-                String[] savedCurs = state.getStringArray("paymentCurrencies");
+                String[] savedCurs = draftValues(state, "paymentCurrencies", paymentCurrency);
+                String[] savedPayments = draftValues(state, "payments", "0");
                 if (savedCurs != null && savedCurs.length == trip.people()) {
-                    payments = LedgerActions.payments(trip, savedCurs, state.getStringArray("payments")).requireMultiple();
+                    payments = LedgerActions.payments(trip, savedCurs, savedPayments).requireMultiple();
                     paymentCurrency = payments.primaryCurrency();
                 } else {
-                    payments = LedgerActions.payments(trip, paymentCurrency, state.getStringArray("payments")).requireMultiple();
+                    payments = LedgerActions.payments(trip, paymentCurrency, savedPayments).requireMultiple();
                 }
                 if (payments.isMultiCurrency() && amount.getText().toString().equals(payments.formattedTotal()))
                     amount.setText("");
@@ -674,6 +676,23 @@ final class QuickEntryPanel extends LinearLayout {
     void rememberDraft() { drafts.remember(trip.id, snapshot()); }
     void setSubmitting(boolean value) { showSubmitting.accept(value); }
 
+    // A new member may sort before an earlier addition. Keep each amount and currency
+    // with its original member, even across a saved-state restore.
+    private String[] draftValues(Bundle state, String key, String fallback) {
+        String[] members = state.getStringArray("allocationMembers");
+        String[] values = state.getStringArray(key);
+        if (members == null || values == null) return values;
+        if (members.length != values.length) throw new IllegalArgumentException("请重新设置付款和分摊");
+        String[] result = new String[trip.people()];
+        java.util.Arrays.fill(result, fallback);
+        for (int i = 0; i < members.length; i++) {
+            int index = trip.indexOf(members[i]);
+            if (index < 0) throw new IllegalArgumentException("席位已删除，请重新设置付款和分摊");
+            result[index] = values[i];
+        }
+        return result;
+    }
+
     private Bundle snapshot() {
         String rawAmount = amount.getText().toString(), rawNote = note.value();
         String rawCurrency = currency.getText().toString();
@@ -688,6 +707,11 @@ final class QuickEntryPanel extends LinearLayout {
         state.putString("consumptionZone", note.consumptionZone());
         state.putString("payer", member);
         state.putBoolean("personal", personal);
+        if (custom != null || payments != null) {
+            String[] members = new String[trip.people()];
+            for (int i = 0; i < members.length; i++) members[i] = trip.member(i);
+            state.putStringArray("allocationMembers", members);
+        }
         if (custom != null) {
             String[] shares = new String[trip.people()];
             for (int i = 0; i < shares.length; i++)

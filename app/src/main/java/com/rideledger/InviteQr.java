@@ -28,7 +28,7 @@ import java.util.Map;
 
 /** Carries the existing invitation as-is. Encoding and decoding run on the device. */
 final class InviteQr {
-    private static final int MAX_IMAGE_SIDE = 2048;
+    private static final long MAX_IMAGE_PIXELS = 2048L * 2048;
     private static final Map<DecodeHintType, Boolean> SCAN_HINTS =
             Collections.singletonMap(DecodeHintType.TRY_HARDER, Boolean.TRUE);
     private InviteQr() { }
@@ -62,7 +62,12 @@ final class InviteQr {
         if (options.outWidth <= 0 || options.outHeight <= 0) return null;
         int longest = Math.max(options.outWidth, options.outHeight);
         options.inSampleSize = 1;
-        while (longest / options.inSampleSize > MAX_IMAGE_SIDE) options.inSampleSize *= 2;
+        // Keep dense invitation codes sharp in tall phone screenshots. The pixel
+        // budget stays the same as a 2048px square even for camera originals.
+        while (longest / options.inSampleSize > 4096 ||
+                ((long) options.outWidth / options.inSampleSize) *
+                        (options.outHeight / options.inSampleSize) > MAX_IMAGE_PIXELS)
+            options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
         Bitmap bitmap;
         try (InputStream input = resolver.openInputStream(image)) {

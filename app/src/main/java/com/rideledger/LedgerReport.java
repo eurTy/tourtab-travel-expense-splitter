@@ -311,7 +311,7 @@ final class LedgerReport {
 
     private static LedgerReview.Row withSplit(LedgerReview.Row row, String split) {
         return new LedgerReview.Row(row.event, row.filter, row.time, row.type, row.people, row.amount, row.received,
-                split, row.note, recordTitle(row) + "  " + row.people, row.receipt, row.receiptPending);
+                split, row.note, recordTitle(row) + "  " + row.people, row.receipt, row.receiptPending, row.memberPolicies);
     }
 
     private static LedgerReview.Row legacyTransfer(LedgerStore.Trip trip, LedgerReview.Row row) {
@@ -320,7 +320,7 @@ final class LedgerReport {
         String people = trip.nameOf(from) + " → " + trip.nameOf("a".equals(from) ? "b" : "a");
         String amount = Money.format(data.optLong("amount"), data.optString("currency"));
         return new LedgerReview.Row(row.event, row.filter, row.time, "还款", people, amount, "", "",
-                row.note, "还款 " + amount + "  " + people, row.receipt, row.receiptPending);
+                row.note, "还款 " + amount + "  " + people, row.receipt, row.receiptPending, row.memberPolicies);
     }
 
     private static String day(LedgerReview.Row row) {

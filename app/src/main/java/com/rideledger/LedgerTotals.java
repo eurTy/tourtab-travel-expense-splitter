@@ -127,6 +127,58 @@ final class LedgerTotals {
         return active;
     }
 
+    /**
+     * Expand only decoded copies, never the journal sent to peers. A shared bill can
+     * predate a seat but be consumed after it joined. Keep every seat as a candidate
+     * here and let MemberPolicy apply the consumption time to the resolved revision.
+     */
+    static void projectGrowth(LedgerStore.Trip trip, List<Event> history) throws JSONException {
+        if (trip == null || trip.team == null || trip.team.joinedAt.isEmpty()) return;
+        List<String> seats = sharedOrder(trip, null);
+        for (Event event : history) {
+            JSONObject data = event.data;
+            if ("edit".equals(event.kind)) {
+                if (!"expense".equals(data.optString("kind"))) continue;
+                data = data.getJSONObject("record");
+            } else if (!"expense".equals(event.kind)) continue;
+            if (!"shared".equals(data.optString("mode"))) continue;
+
+            JSONArray saved = data.optJSONArray("splitOrder");
+            List<String> order = saved == null ? seats : sharedOrder(trip, saved);
+            data.put("splitOrder", new JSONArray(order));
+            // Appending a zero share would silently keep a two-way split whenever
+            // everyone participates, since the replay can return its input as-is.
+            if (data.has("payments")) {
+                ExpensePayments payments = ExpensePayments.read(data);
+                if (payments.isMultiCurrency()) {
+                    JSONObject shares = new JSONObject();
+                    for (Map.Entry<String, Long> total : payments.totalsByCurrency().entrySet())
+                        shares.put(total.getKey(), evenShares(total.getValue(), order));
+                    data.put("shares", shares);
+                    continue;
+                }
+            }
+            data.put("shares", evenShares(data.getLong("amount"), order));
+        }
+    }
+
+    /** Keep the pre-restore remainder order, then append new seats in Team's stable ID order. */
+    static List<String> sharedOrder(LedgerStore.Trip trip, JSONArray saved) {
+        List<String> seats = new ArrayList<>(trip.people());
+        for (int i = 0; i < trip.people(); i++) seats.add(trip.member(i));
+        if (saved == null || trip.team.joinedAt.isEmpty()) return splitOrder(saved, seats);
+        List<String> original = new ArrayList<>(), added = new ArrayList<>();
+        for (String seat : seats) (trip.team.joinedAt.containsKey(seat) ? added : original).add(seat);
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < saved.length(); i++) {
+            String seat = saved.optString(i);
+            if (original.contains(seat)) kept.put(seat);
+        }
+        List<String> order = splitOrder(kept, original);
+        order.addAll(added);
+        return order;
+    }
+
     static JSONObject projectSharesObject(Event event, JSONObject originalShares, boolean multiCurrency,
                                           Map<String, MemberPolicy> policies) throws JSONException {
         if (policies == null || policies.isEmpty() || !"expense".equals(event.kind)) return originalShares;
@@ -297,7 +349,9 @@ final class LedgerTotals {
                 }
                 JSONObject shares = projectSharesObject(event, d.getJSONObject("shares"),
                         payments.isMultiCurrency(), policies);
-                if (shares != d.getJSONObject("shares")) summary.effectiveShares.put(event.id, shares);
+                // A caller may still hold the pre-growth event, even when replay accepted
+                // the projected shares as-is. Use the same snapshot as settlement.
+                summary.effectiveShares.put(event.id, shares);
                 if (payments.isMultiCurrency()) {
                     Iterator<String> curs = shares.keys();
                     while (curs.hasNext()) {

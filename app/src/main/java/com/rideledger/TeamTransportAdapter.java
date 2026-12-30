@@ -28,7 +28,9 @@ final class TeamTransportAdapter {
     }
 
     void select(LedgerStore.Trip trip) {
-        String next = trip == null || trip.team == null || trip.people() < 2 || (!enrollmentPage && !store.teamReady(trip))
+        boolean invitingSolo = enrollmentPage && trip != null &&
+                (trip.growthRequested() || store.growthExpiresAt(trip) != 0 || !store.teamReady(trip));
+        String next = trip == null || trip.team == null || trip.people() < 2 && !invitingSolo || (!enrollmentPage && !store.teamReady(trip))
                 ? "" : trip.id;
         if (route.equals(next)) return;
         stop();

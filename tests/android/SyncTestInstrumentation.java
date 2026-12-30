@@ -57,6 +57,9 @@ public final class SyncTestInstrumentation extends Instrumentation {
                 check("journal cursor survives process death after commit before receipt", () ->
                         TeamChecks.crashCursor(getTargetContext(), arguments.getString("runId"),
                                 "prepare".equals(arguments.getString("journalCrash"))));
+            } else if (arguments.containsKey("membership")) {
+                checkGrowth();
+                check("fixed-seat relay", () -> DeviceReleaseChecks.removeMiddle(getTargetContext()));
             } else if (arguments.containsKey("keyboard")) {
                 checkKeyboard();
             } else if (arguments.containsKey("selectors")) {
@@ -125,6 +128,13 @@ public final class SyncTestInstrumentation extends Instrumentation {
                 () -> runOnMainSync(() -> DisplayChecks.paymentCurrency(getTargetContext())));
     }
 
+    private void checkGrowth() {
+        check("growth: shared expenses, prepayment, mixed currency, timing and rounding", GrowthSplitChecks::run);
+        check("growth: signed concurrent additions, replacements and five-person cap", GrowthRosterChecks::run);
+        check("growth: full team, receipts, repayment, settlements, CSV and restore", () -> GrowthAccountingChecks.run(getTargetContext()));
+        check("growth: offline enrollment, independent invites and peer catch-up", () -> GrowthPeerChecks.run(getTargetContext()));
+    }
+
     private void runChecks(JSONObject fixture, Bundle result) throws Exception {
         check("rate precision and per-trip migration", () -> RateMigrationChecks.run(getTargetContext()));
         check("trip settings: concurrent rates, policy guards and participant restore", () -> TripRateChecks.run(store(context())));
@@ -135,6 +145,7 @@ public final class SyncTestInstrumentation extends Instrumentation {
         check("touch: visible shape, edges and dragging", () -> ShapeTouchChecks.run(this));
         check("mid-trip: stable seat IDs, replay and safe rollback", () -> SeatShrinkChecks.run(getTargetContext()));
         check("member policy: effective AA across revisions, exports, currencies and restores", PolicyAccountingChecks::run);
+        checkGrowth();
         check("member settlement: repayments, FX, timeline, rounding and excess payment", MemberBalanceChecks::run);
         check("spending charts: original currencies, supplies, mixed payments and missing quotes",
                 MemberBalanceChecks::checkOriginalCurrencyCharts);

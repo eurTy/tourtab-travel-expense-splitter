@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,17 +70,24 @@ final class SyncEngine {
         final long confirmedThrough;
         final List<PeerPresence.Link> links;
         final boolean searching;
+        final String membershipNotice;
 
         Status(Phase phase, int pending, long confirmedThrough) {
             this(phase, pending, confirmedThrough, Collections.emptyList(), false);
         }
 
         Status(Phase phase, int pending, long confirmedThrough, List<PeerPresence.Link> links, boolean searching) {
+            this(phase, pending, confirmedThrough, links, searching, "");
+        }
+
+        private Status(Phase phase, int pending, long confirmedThrough, List<PeerPresence.Link> links, boolean searching,
+                       String membershipNotice) {
             this.phase = phase;
             this.pending = pending;
             this.confirmedThrough = confirmedThrough;
             this.links = Collections.unmodifiableList(links);
             this.searching = searching;
+            this.membershipNotice = membershipNotice;
         }
 
         String label() {
@@ -101,6 +109,9 @@ final class SyncEngine {
     private final Map<String, PeerRoutePolicy.Channel> lastChannel = new HashMap<>();
     private final Map<PeerConnection, String> activeSessions = new HashMap<>();
     private final Map<String, Failure> lastFailures = new HashMap<>();
+    // The two new members may encounter one another before either knows the
+    // other's seat. Keep the notice outside the list of registered seats.
+    private final Map<String, String> membershipIssues = new HashMap<>();
     private final PeerPresence presence = new PeerPresence();
     private long searchUntil;
     private final Dial dial;
@@ -223,7 +234,8 @@ final class SyncEngine {
             JSONObject seat = store.seat(trip.id, peer);
             if (seat == null || !trip.team.fingerprint.equals(seat.optString("team"))) return;
             String member = seat.optString("member");
-            if (trip.indexOf(member) < 0 || device.equals(peer)) return;
+            LedgerStore.Trip current = store.getTrip(trip.id);
+            if (current == null || current.indexOf(member) < 0 || device.equals(peer)) return;
             presence.authenticated(session, member, channel, route);
             searchUntil = 0;
             schedule();
@@ -258,6 +270,7 @@ final class SyncEngine {
         if (previous != null && previous != channel) SyncLog.write(context, SyncLog.Event.CHANNEL_SWITCH, previous.name() + ">" + channel.name());
         LedgerStore.SyncPoint point = result.syncPoint;
         if (result.complete && result.authenticated && result.durable) {
+            membershipIssues.remove(result.remoteId);
             String key = prefix + result.remoteId;
             try {
                 long now = System.currentTimeMillis();
@@ -281,6 +294,13 @@ final class SyncEngine {
             routes.syncFailure(endpoint);
             presence.lost(endpoint.key);
         }
+        schedule();
+    }
+
+    void membershipFailure(TeamProtocol.Admission denial) {
+        String device = denial.verifiedPeer();
+        if (device == null) return;
+        membershipIssues.put(device, denial.reason.message);
         schedule();
     }
 
@@ -336,9 +356,10 @@ final class SyncEngine {
     }
 
     private void updateStatus(Phase phase, int count, long confirmed, List<PeerPresence.Link> links, boolean searching) {
+        String notice = membershipIssues.isEmpty() ? "" : String.join("\n", new LinkedHashSet<>(membershipIssues.values()));
         if (status.phase == phase && status.pending == count && status.confirmedThrough == confirmed &&
-                status.searching == searching && status.links.equals(links)) return;
-        status = new Status(phase, count, confirmed, links, searching);
+                status.searching == searching && status.links.equals(links) && status.membershipNotice.equals(notice)) return;
+        status = new Status(phase, count, confirmed, links, searching, notice);
         listener.accept(status);
     }
 
@@ -366,7 +387,8 @@ final class SyncEngine {
                                          LedgerStore.Trip trip, String device) {
         List<String> peers = store.teammateDevices(trip, device);
         // Until the roster is complete, unseen teammates have not confirmed any local records.
-        if (peers.size() + 1 < trip.people()) return 0;
+        LedgerStore.Trip current = store.getTrip(trip.id);
+        if (peers.size() + 1 < (current == null ? trip.people() : current.people())) return 0;
         String prefix = checkpointPrefix(trip, device);
         long confirmed = Long.MAX_VALUE;
         for (String peer : peers) confirmed = Math.min(confirmed, confirmedRow(store, checkpoints, trip.id, prefix + peer));

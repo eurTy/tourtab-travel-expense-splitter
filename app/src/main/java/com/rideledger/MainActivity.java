@@ -151,7 +151,7 @@ public final class MainActivity extends LedgerActivity {
         started = true;
         tripReports.start();
         LedgerStore.Trip current = currentTripId == null ? null : store.getTrip(currentTripId);
-        if (current != null && (store.seatReleased(current) != renderedReleased || seatsRemoved(current))) render();
+        if (current != null && (store.seatReleased(current) != renderedReleased || seatLayoutChanged(current))) render();
         startSelectedSync();
         updateSync();
         if (reviewContent != null && currentTripId != null) refreshReview(currentTripId);
@@ -276,11 +276,11 @@ public final class MainActivity extends LedgerActivity {
 
     private void onSyncChanged(int count) {
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
-        boolean fewerSeats = seatsRemoved(trip);
-        boolean rosterChanged = trip != null && (fewerSeats || renderedTrip == null ||
+        boolean layoutChanged = seatLayoutChanged(trip);
+        boolean rosterChanged = trip != null && (layoutChanged || renderedTrip == null ||
                 !trip.seatNames.equals(renderedTrip.seatNames));
         if ((count > 0 || rosterChanged) && tripReports != null) tripReports.changed(currentTripId);
-        if (trip != null && (store.seatReleased(trip) != renderedReleased || fewerSeats)) {
+        if (trip != null && (store.seatReleased(trip) != renderedReleased || layoutChanged)) {
             render();
             startSelectedSync();
         } else if ((awaitingEnrollment && trip != null && store.teamReady(trip)) || (screen == TRIPS && rosterChanged)) {
@@ -318,19 +318,23 @@ public final class MainActivity extends LedgerActivity {
         List<SyncEngine.PeerDetail> peers = Collections.emptyList();
         try { peers = teamTransport.syncDetails(trip); }
         catch (org.json.JSONException | RuntimeException error) { SyncLog.write(this, SyncLog.Event.QUEUE_READ, error); }
-        syncDetails.update(trip, peers, state.searching, reviewPanel == null ? 0 : reviewPanel.pendingReceipts());
+        syncDetails.update(trip, peers, state.searching, reviewPanel == null ? 0 : reviewPanel.pendingReceipts(),
+                state.membershipNotice);
     }
 
-    private boolean seatsRemoved(LedgerStore.Trip latest) {
-        return latest != null && renderedTrip != null && latest.id.equals(renderedTrip.id)
-                && latest.people() < renderedTrip.people();
+    private boolean seatLayoutChanged(LedgerStore.Trip latest) {
+        if (latest == null || renderedTrip == null || !latest.id.equals(renderedTrip.id)) return false;
+        if (latest.people() != renderedTrip.people()) return true;
+        for (int i = 0; i < latest.people(); i++)
+            if (!latest.member(i).equals(renderedTrip.member(i))) return true;
+        return false;
     }
 
     private void render() {
         LedgerStore.Trip trip = currentTripId == null ? null : store.getTrip(currentTripId);
-        if (seatsRemoved(trip)) {
-            // Remote deletions can leave the names unchanged. Preserve ordinary draft fields
-            // but discard allocations indexed by the previous layout, before rebuilding the form.
+        if (seatLayoutChanged(trip)) {
+            // Save the old seat IDs before rebuilding. Added seats keep the existing
+            // allocations, while removed seats still invalidate them.
             rememberQuickEntry();
             quickEntry = null;
             for (int slot = 0; slot < renderedTrip.people(); slot++) {
@@ -616,7 +620,8 @@ public final class MainActivity extends LedgerActivity {
             LinearLayout team = tools.group("同行与同步");
             tools.action(team, R.drawable.ic_ledger_join, "加入小队", null, () -> openTeam(TeamSetupActivity.JOIN, null));
             List<CompanionProfiles.Profile> historyPeers = new CompanionProfiles(this, store).list(false);
-            boolean canInviteCurrent = current != null && current.team != null && current.people() > 1 && store.teamReady(current);
+            boolean canInviteCurrent = current != null && current.team != null &&
+                    (current.people() > 1 || current.team.openSeats) && store.teamReady(current);
             if (canInviteCurrent || !historyPeers.isEmpty()) {
                 TextView historyCount = style.text(historyPeers.isEmpty() ? "" : String.valueOf(historyPeers.size()), 13, style.muted);
                 historyCount.setTypeface(LedgerStyle.MEDIUM);

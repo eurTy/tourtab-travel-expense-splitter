@@ -258,7 +258,7 @@ final class DeviceReleaseChecks {
         }
     }
 
-    private static void removeMiddle(Context base) throws Exception {
+    static void removeMiddle(Context base) throws Exception {
         try (Device first = new Device(base); Device member = new Device(base); Device last = new Device(base)) {
             first.trip = first.store.createTeam("固定成员", Arrays.asList("甲", "乙", "丙", "丁"));
             String id = first.trip.id;
@@ -266,8 +266,10 @@ final class DeviceReleaseChecks {
             member.reopen();
             LedgerStore.Event old = record(member, "CNY", 101, "原始平摊");
             last.enroll(member, 3);
-            require(exchange(last, first).complete() && first.store.teamSeatCount(id) == 3,
-                    "fixed-team enrollment was not accepted by the creator");
+            Pair enrolled = exchange(last, first);
+            require(enrolled.complete() && first.store.teamSeatCount(id) == 3,
+                    "fixed-team enrollment was not accepted by the creator: " + enrolled
+                            + ", seats=" + first.store.teamSeatCount(id));
             member.reopen();
             require(LedgerTotals.share(member.trip, member.store.summary(id), old, 1, "CNY") == 25,
                     "fixture did not include the unregistered middle seat");

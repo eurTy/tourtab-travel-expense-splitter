@@ -144,9 +144,11 @@ final class LedgerForms {
         payment.setColumnShrinkable(1, true);
         form.addView(payment, new LinearLayout.LayoutParams(-1, -2));
         ExpensePayments initialPayments;
+        JSONObject originalShares;
         try {
             ExpensePayments recorded = ExpensePayments.read(data);
             initialPayments = recorded.isMultiple() ? recorded : null;
+            originalShares = recorded.isMultiCurrency() ? null : record.manualShares();
         } catch (Exception invalid) {
             showError.accept(invalid);
             return;
@@ -173,7 +175,6 @@ final class LedgerForms {
         shares.setBackground(style.rounded(style.soft, 0, LedgerStyle.CONTROL_RADIUS));
         form.addView(shares, fullMargin());
         EditText[] inputs = new EditText[trip.people()];
-        JSONObject originalShares = data.optJSONObject("shares");
         for (int i = 0; i < inputs.length; i++) {
             String member = trip.member(i);
             LinearLayout row = new LinearLayout(activity);

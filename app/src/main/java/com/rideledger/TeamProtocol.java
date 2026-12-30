@@ -18,6 +18,11 @@ final class TeamProtocol {
         enum Reason {
             NAME_IN_USE("这个名字已登记在另一台设备"),
             TEAM_FULL("小队设备名额已满"),
+            GROWTH_EXPIRED("新增邀请已失效，请重新扫码"),
+            UPDATE_REQUIRED("新增成员需要新版应用，请全员更新后再同步。"),
+            ROSTER_LIMIT(TeamRoster.Problem.LIMIT.message),
+            ROSTER_DUPLICATE(TeamRoster.Problem.DUPLICATE.message),
+            ROSTER_SEAT(TeamRoster.Problem.SEAT.message),
             RELEASED("本机席位已释放，请使用新设备加入"),
             ORIGINAL_NAME_REQUIRED("已释放的席位仅限原名接管，请核对原登记名称"),
             OTHER("");
@@ -28,6 +33,7 @@ final class TeamProtocol {
         }
 
         final Reason reason;
+        private String verifiedPeer;
 
         Admission(String message) { this(Reason.OTHER, message); }
 
@@ -37,6 +43,16 @@ final class TeamProtocol {
             super(message);
             this.reason = reason;
         }
+
+        // Only the locally authenticated installation and a known reason code
+        // may affect the existing team's sync diagnostics.
+        private Admission from(Remote peer) {
+            if (peer.grant != null && (reason == Reason.ROSTER_LIMIT || reason == Reason.ROSTER_DUPLICATE ||
+                    reason == Reason.ROSTER_SEAT || reason == Reason.UPDATE_REQUIRED)) verifiedPeer = peer.device;
+            return this;
+        }
+
+        String verifiedPeer() { return verifiedPeer; }
 
         static Admission reported(String code, String message) {
             for (Reason reason : Reason.values()) {
@@ -114,11 +130,15 @@ final class TeamProtocol {
         JSONObject proof = transcript(offer, challenge);
         if (!Team.verify(remote.key, signedAs(proof, "responder"), reply.getString("proof")))
             throw new IllegalArgumentException("同伴设备认证失败");
+        requireGrowthSupport(remote);
+        if (offer.has("growth") && !remote.device.equals(store.inviterDevice(trip)))
+            throw new Admission("等待同伴完成首次登记");
         write(wire, trip, new JSONObject().put("kind", "proof").put("proof", local.sign(signedAs(proof, "initiator"))));
         LedgerStore.Trip session = trip.withKey(key(keys, remote, proof));
         JSONObject decision = read(wire, session, "admission");
-        applyAllocation(decision);
-        if (decision.has("reason")) throw Admission.reported(decision.optString("reasonCode"), decision.getString("reason"));
+        applyAllocation(decision, remote);
+        if (decision.has("reason"))
+            throw Admission.reported(decision.optString("reasonCode"), decision.getString("reason")).from(remote);
         requireDateSupport(store, trip.id, remote.expenseTime);
         if (!store.teamReady(trip)) {
             JSONObject grant = decision.getJSONObject("grant");
@@ -163,10 +183,14 @@ final class TeamProtocol {
         JSONObject grant = remote.grant;
         try {
             if (store.wasReleased(trip, remote.device)) throw new Admission(Admission.Reason.RELEASED);
-            applyAllocation(offer);
+            requireGrowthSupport(remote);
+            applyAllocation(offer, remote);
             requireDateSupport(store, trip.id, remote.expenseTime);
             if (grant == null) {
-                grant = store.enroll(trip, local, remote.device, remote.key, remote.member, remote.name);
+                if (offer.has("growth") && !remote.growthCapable)
+                    throw new Admission(Admission.Reason.UPDATE_REQUIRED);
+                grant = store.enroll(trip, local, remote.device, remote.key, remote.member, remote.name,
+                        offer.optString("growth"));
                 decision.put("grant", grant);
                 if (store.allocation(trip) != null) enrolled.run();
             }
@@ -193,8 +217,25 @@ final class TeamProtocol {
         if (!supported && store.hasConsumptionTime(tripId)) throw new Admission("预付账目需双方更新应用");
     }
 
-    private void applyAllocation(JSONObject message) throws Exception {
-        boolean changed = store.acceptAllocation(trip, message.optJSONObject("allocation"));
+    private void requireGrowthSupport(Remote peer) throws Admission {
+        if (peer.growthCapable) return;
+        LedgerStore.Trip current = store.getTrip(trip.id);
+        if (current != null && (current.growthRequested() || !current.team.joinedAt.isEmpty()))
+            throw new Admission(Admission.Reason.UPDATE_REQUIRED).from(peer);
+    }
+
+    private void applyAllocation(JSONObject message, Remote peer) throws Exception {
+        boolean changed;
+        try {
+            changed = store.acceptAllocation(trip, message.optJSONObject("allocation"));
+        } catch (TeamRoster.Conflict conflict) {
+            switch (conflict.problem) {
+                case LIMIT: throw new Admission(Admission.Reason.ROSTER_LIMIT).from(peer);
+                case DUPLICATE: throw new Admission(Admission.Reason.ROSTER_DUPLICATE).from(peer);
+                case SEAT: throw new Admission(Admission.Reason.ROSTER_SEAT).from(peer);
+                default: throw new AssertionError(conflict.problem);
+            }
+        }
         boolean released = store.seatReleased(trip);
         if (changed && (released || store.teamReady(trip))) enrolled.run();
         if (released) throw new Admission(Admission.Reason.RELEASED);
@@ -234,7 +275,10 @@ final class TeamProtocol {
                 .put("key", local.key).put("member", member)
                 .put("ephemeral", Team.encode(keys.getPublic().getEncoded()))
                 .put("grant", grant).put("journalCursor", 1).put("expenseTime", 1).put("receipts", receiptPhotos ? 2 : 1);
+        hello.put("dynamicSeats", 1);
         if (listenerPort > 0) hello.put("callbackPort", listenerPort);
+        if (grant == null && trip.growthRequested() && "offer".equals(kind))
+            hello.put("growth", trip.growthTicket);
         if (trip.team.openSeats && grant == null) hello.put("name", trip.joinName);
         if (grant != null && ("offer".equals(kind) || grant.has("by"))) attachRoster(hello);
         return hello;
@@ -245,7 +289,8 @@ final class TeamProtocol {
         boolean pending = trip.team.openSeats && peer.grant == null && peer.member.isEmpty() && "offer".equals(kind);
         if (!kind.equals(message.getString("kind")) || !trip.team.fingerprint.equals(message.getString("team")) ||
                 !PeerIdentity.valid(message.getString("nonce")) || !PeerIdentity.valid(peer.device) ||
-                local.deviceId.equals(peer.device) || (!pending && trip.indexOf(peer.member) < 0) ||
+                local.deviceId.equals(peer.device) ||
+                (!pending && trip.indexOf(peer.member) < 0 && (peer.grant == null || !peer.grant.has("by"))) ||
                 (!expectedRoute.isEmpty() && !routeId(trip.team, peer.device).equals(expectedRoute)))
             throw new IllegalArgumentException("小队设备资料无效");
         Team.publicKey(peer.key);
@@ -266,7 +311,7 @@ final class TeamProtocol {
         final String device, key, member, ephemeral, name;
         final JSONObject grant;
         final int callbackPort, receipts;
-        final boolean journalCursor, expenseTime;
+        final boolean journalCursor, expenseTime, growthCapable;
         Remote(JSONObject message) throws Exception {
             device = message.getString("device");
             key = message.getString("key");
@@ -277,6 +322,7 @@ final class TeamProtocol {
             callbackPort = message.optInt("callbackPort");
             journalCursor = message.optInt("journalCursor") == 1;
             expenseTime = message.optInt("expenseTime") == 1;
+            growthCapable = message.optInt("dynamicSeats") == 1;
             int receiptCapability = message.optInt("receipts");
             receipts = receiptCapability == 1 || receiptCapability == 2 ? receiptCapability : 0;
         }

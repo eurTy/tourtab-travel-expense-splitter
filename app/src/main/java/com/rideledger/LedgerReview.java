@@ -41,10 +41,11 @@ final class LedgerReview {
         final long localRow;
         final LedgerReceipts.Entry receipt;
         final boolean receiptPending;
+        final Map<String, LedgerTotals.MemberPolicy> memberPolicies;
 
         Row(LedgerStore.Event event, String filter, String time, String type, String people,
             String amount, String received, String split, String note, String exportLine,
-            LedgerReceipts.Entry receipt, boolean receiptPending) {
+            LedgerReceipts.Entry receipt, boolean receiptPending, Map<String, LedgerTotals.MemberPolicy> memberPolicies) {
             this.event = event;
             id = event.id;
             this.filter = filter;
@@ -59,6 +60,7 @@ final class LedgerReview {
             this.note = note;
             this.receipt = receipt;
             this.receiptPending = receiptPending;
+            this.memberPolicies = memberPolicies;
             localRow = event.localRow;
             label = (consumption.isEmpty() ? time : "消费 " + consumption + " · 付款 " + time)
                     + "  " + exportLine + (split.isEmpty() ? "" : "\n分摊：" + split) +
@@ -67,6 +69,13 @@ final class LedgerReview {
 
         String recordTime() {
             return consumption.isEmpty() ? time : consumption;
+        }
+
+        // A manual edit should start from what people actually owe, including
+        // when the selected conflict version has a different consumption time.
+        JSONObject manualShares() throws org.json.JSONException {
+            JSONObject shares = event.data.optJSONObject("shares");
+            return shares == null ? null : LedgerTotals.projectSharesObject(event, shares, false, memberPolicies);
         }
     }
 
@@ -119,6 +128,7 @@ final class LedgerReview {
         boolean includesReceipts = false, conflicts = false;
         int pendingImages = 0;
         Map<ExpenseCategory, Map<String, BigInteger>> categories = new EnumMap<>(ExpenseCategory.class);
+        Map<String, LedgerTotals.MemberPolicy> policies = Collections.unmodifiableMap(summary.memberPolicies);
         SimpleDateFormat clock = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
         for (LedgerStore.Event event : summary.visible) {
             boolean shared = "expense".equals(event.kind) && !"personal".equals(event.data.optString("mode"));
@@ -146,7 +156,7 @@ final class LedgerReview {
             LedgerReceipts.Entry receipt = byExpense.get(event.id);
             boolean pending = receipt != null && (!receipt.available || receipt.confirmed < trip.people() - 1);
             if (pending) pendingImages++;
-            recordRows.add(describe(trip, event, filter, clock, receipt, pending, categories));
+            recordRows.add(describe(trip, event, filter, clock, receipt, pending, categories, policies));
             includesReceipts |= receipt != null;
             conflicts |= !event.financialOptions.isEmpty();
         }
@@ -212,12 +222,14 @@ final class LedgerReview {
     static Row withFields(LedgerStore.Trip trip, Row source, JSONObject fields) {
         LedgerStore.Event event = source.event;
         return describe(trip, new LedgerStore.Event(event.id, event.tripId, event.kind, event.at, fields, event.localRow),
-                source.filter, new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA), source.receipt, source.receiptPending, null);
+                source.filter, new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA), source.receipt, source.receiptPending,
+                null, source.memberPolicies);
     }
 
     private static Row describe(LedgerStore.Trip trip, LedgerStore.Event event, String filter, SimpleDateFormat clock,
                                 LedgerReceipts.Entry receipt, boolean receiptPending,
-                                Map<ExpenseCategory, Map<String, BigInteger>> categories) {
+                                Map<ExpenseCategory, Map<String, BigInteger>> categories,
+                                Map<String, LedgerTotals.MemberPolicy> policies) {
         JSONObject d = event.data;
         String time = clock.format(new Date(event.at));
         String note = d.optString("note", "");
@@ -294,7 +306,7 @@ final class LedgerReview {
             type = export = "记录有误";
             people = amount = received = split = "";
         }
-        return new Row(event, filter, time, type, people, amount, received, split, note, export, receipt, receiptPending);
+        return new Row(event, filter, time, type, people, amount, received, split, note, export, receipt, receiptPending, policies);
     }
 
     static String expenseType(String mode, boolean multiple) {
